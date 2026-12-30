@@ -30,6 +30,9 @@ export interface ShopifyAuditRow {
   metaDescription: string | null
   descriptionLength: number
   totalInventory: number | null
+  price: number | null
+  vendor: string | null
+  productType: string | null
   hasImage: boolean
   issues: string[]
 }
@@ -95,5 +98,48 @@ export async function runShopifySeoAudit(limit = 250): Promise<{ ok: boolean; au
     }
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Shopify SEO audit failed.' }
+  }
+}
+
+export interface ShopifySeoProposal {
+  id: string | null
+  title: string
+  handle: string | null
+  status: string
+  price: number | null
+  vendor: string | null
+  productType: string | null
+  currentSeoTitle: string | null
+  currentMeta: string | null
+  proposedSeoTitle: string | null
+  proposedMeta: string | null
+}
+
+export interface ShopifySeoFixPreview {
+  scanned: number
+  truncated: boolean
+  counts: {
+    products: number
+    proposedTitles: number
+    proposedMetas: number
+    byStatus: Record<string, { products: number; titles: number; metas: number }>
+  }
+  proposals: ShopifySeoProposal[]
+}
+
+export async function previewShopifySeoFix(): Promise<{ ok: boolean; preview?: ShopifySeoFixPreview; error?: string }> {
+  try {
+    const d = await postShopify({ action: 'seo_fix_preview' })
+    return {
+      ok: true,
+      preview: {
+        scanned: typeof d?.scanned === 'number' ? d.scanned : 0,
+        truncated: d?.truncated === true,
+        counts: d?.counts as ShopifySeoFixPreview['counts'],
+        proposals: Array.isArray(d?.proposals) ? (d.proposals as ShopifySeoProposal[]) : [],
+      },
+    }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Shopify SEO fix preview failed.' }
   }
 }

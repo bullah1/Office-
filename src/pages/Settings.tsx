@@ -4,7 +4,7 @@ import { getOpenRouterStatus, sendOpenRouterChat, type OpenRouterStatus } from '
 import { Card, PageHead } from '../components/ui'
 import { getSession, isSupabaseConfigured } from '../lib/supabase'
 import { fetchMetaInsights, getMetaStatus, type MetaInsights, type MetaState } from '../lib/meta'
-import { fetchShopifySummary, getShopifyStatus, runShopifySeoAudit, type ShopifyAudit, type ShopifyState, type ShopifySummary } from '../lib/shopify'
+import { fetchShopifySummary, getShopifyStatus, previewShopifySeoFix, runShopifySeoAudit, type ShopifyAudit, type ShopifySeoFixPreview, type ShopifyState, type ShopifySummary } from '../lib/shopify'
 
 interface SettingsState {
   office: string; founder: string; timezone: string; currency: string; workStart: string; workEnd: string
@@ -42,6 +42,8 @@ export default function Settings({ toast }: { toast: (m: string) => void }) {
   const [shopState, setShopState] = useState<ShopifyState | null>(null)
   const [shopSummary, setShopSummary] = useState<ShopifySummary | null>(null)
   const [shopAudit, setShopAudit] = useState<ShopifyAudit | null>(null)
+  const [shopPreview, setShopPreview] = useState<ShopifySeoFixPreview | null>(null)
+  const [shopPreviewBusy, setShopPreviewBusy] = useState(false)
   const [shopBusy, setShopBusy] = useState(false)
   const [shopError, setShopError] = useState<string | null>(null)
   useEffect(() => { let live = true; getShopifyStatus().then(st => { if (live) setShopState(st) }); return () => { live = false } }, [])
@@ -52,6 +54,13 @@ export default function Settings({ toast }: { toast: (m: string) => void }) {
     if (sum.ok && sum.summary) setShopSummary(sum.summary)
     if (audit.ok && audit.audit) { setShopAudit(audit.audit); toast(`SEO audit done — ${audit.audit.audited} products checked`) }
     else setShopError(audit.error ?? sum.error ?? 'Shopify SEO audit failed.')
+  }
+  const runPreview = async () => {
+    setShopPreviewBusy(true); setShopError(null)
+    const r = await previewShopifySeoFix()
+    setShopPreviewBusy(false)
+    if (r.ok && r.preview) { setShopPreview(r.preview); toast(`SEO fix preview ready — ${r.preview.counts.products} products`) }
+    else setShopError(r.error ?? 'Shopify SEO fix preview failed.')
   }
   const sbConfigured = isSupabaseConfigured()
   const sbSession = sbConfigured ? getSession() : null
@@ -225,6 +234,9 @@ export default function Settings({ toast }: { toast: (m: string) => void }) {
             <button className="btn ghost small" onClick={runAudit} disabled={shopBusy}>
               {shopBusy ? <Loader2 size={14} className="spin" /> : <ShoppingBag size={14} />} Run SEO audit
             </button>
+            <button className="btn ghost small" onClick={runPreview} disabled={shopPreviewBusy} style={{ marginLeft: 8 }}>
+              {shopPreviewBusy ? <Loader2 size={14} className="spin" /> : <ShoppingBag size={14} />} Preview SEO fix batch
+            </button>
           </div>}
           {shopError && <p className="agent-error" role="alert"><AlertCircle size={15} style={{ flex: '0 0 auto', marginTop: 1 }} /><span>{shopError}</span></p>}
           {shopSummary && <p className="small muted" style={{ marginTop: 10 }}>
@@ -244,6 +256,26 @@ export default function Settings({ toast }: { toast: (m: string) => void }) {
               <div><small>Duplicate titles</small><b>{shopAudit.counts.duplicateTitles}</b></div>
             </div>
             <p className="small muted" style={{ marginTop: 8 }}>Read-only audit — no product was changed. Fixes come as an approval batch next.</p>
+          </>}
+          {shopPreview && <>
+            <div className="meta-metrics">
+              <div><small>Scanned</small><b>{shopPreview.scanned}{shopPreview.truncated ? '+' : ''}</b></div>
+              <div><small>Products to fix</small><b>{shopPreview.counts.products}</b></div>
+              <div><small>New SEO titles</small><b>{shopPreview.counts.proposedTitles}</b></div>
+              <div><small>New meta desc.</small><b>{shopPreview.counts.proposedMetas}</b></div>
+            </div>
+            <div style={{ marginTop: 10, display: 'grid', gap: 6 }}>
+              {shopPreview.proposals.slice(0, 10).map(pr => (
+                <p key={pr.id ?? pr.title} className="small" style={{ margin: 0 }}>
+                  <b>{pr.title}</b> <span className="muted">({pr.status.toLowerCase()})</span>
+                  {pr.proposedSeoTitle && <><br /><span className="muted">Title →</span> {pr.proposedSeoTitle}</>}
+                  {pr.proposedMeta && <><br /><span className="muted">Meta →</span> {pr.proposedMeta}</>}
+                </p>
+              ))}
+            </div>
+            <p className="small muted" style={{ marginTop: 8 }}>
+              Preview only — nothing was written to the store. Applying this batch needs your explicit founder approval first; existing SEO values are never overwritten.
+            </p>
           </>}
         </div>
       </div>

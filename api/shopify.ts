@@ -4,14 +4,19 @@
 //      -> { ok, shop: { name, domain, currency }, productsCount, ordersCount }
 // POST { action: 'seo_audit', limit? }
 //      -> { ok, audited, truncated, counts, rows }  (read-only audit)
+// POST { action: 'seo_fix_preview' }
+//      -> { ok, scanned, truncated, counts, proposals }  (read-only)
+// POST { action: 'seo_fix_apply', items: [{ id, seoTitle?, metaDescription? }] }
+//      -> { ok, counts, results }  (write; founder-approved batches only)
 //
 // Security: same-origin only; SHOPIFY_STORE_DOMAIN plus either Dev Dashboard
 // client credentials (SHOPIFY_CLIENT_ID + SHOPIFY_CLIENT_SECRET, preferred)
 // or a legacy SHOPIFY_ADMIN_TOKEN live ONLY in the server environment, added
 // by the founder in Vercel. Client credentials are exchanged server-side for
 // a short-lived access token; secrets/tokens are never returned or logged.
-// This phase performs NO mutations: SEO fixes will be proposed in batches
-// and applied only after explicit founder approval (write_products scope).
+// SEO fixes are proposed via seo_fix_preview and applied via seo_fix_apply
+// ONLY after explicit founder approval of the preview (write_products scope).
+// Existing SEO values are never overwritten by the preview generator.
 
 import { env, isCrossSite, parseBody, type ApiRequest, type ApiResponse } from './_shared.js'
 
@@ -224,22 +229,23 @@ interface ProductNode {
   totalInventory?: unknown
   seo?: { title?: unknown; description?: unknown } | null
   featuredImage?: { id?: unknown } | null
+  vendor?: unknown
+  productType?: unknown
+  priceRangeV2?: { minVariantPrice?: { amount?: unknown; currencyCode?: unknown } | null } | null
 }
 
 const stripHtml = (html: string): string =>
   html.replace(/<[^>]*>/g, ' ').replace(/&nbsp;/gi, ' ').replace(/\s+/g, ' ').trim()
 
-async function seoAudit(res: ApiResponse, rawLimit: unknown): Promise<void> {
-  const limit = Math.min(
-    MAX_AUDIT,
-    Math.max(1, typeof rawLimit === 'number' && Number.isFinite(rawLimit) ? Math.floor(rawLimit) : MAX_AUDIT),
-  )
+interface FetchResult { products: ProductNode[]; truncated: boolean }
+
+async function fetchProducts(limit: number): Promise<FetchResult | { errorStatus: number; code?: string; error?: string }> {
   const products: ProductNode[] = []
   let cursor: string | null = null
   let hasNext = true
-  const auditStartedAt = Date.now()
+  const startedAt = Date.now()
   while (hasNext && products.length < limit) {
-    if (products.length > 0 && Date.now() - auditStartedAt > AUDIT_TIME_BUDGET_MS) break
+    if (products.length > 0 && Date.now() - startedAt > AUDIT_TIME_BUDGET_MS) break
     const page = await shopifyGraphql<{
       products?: {
         nodes?: ProductNode[]
@@ -249,25 +255,43 @@ async function seoAudit(res: ApiResponse, rawLimit: unknown): Promise<void> {
       `query($first: Int!, $after: String) {
         products(first: $first, after: $after, sortKey: TITLE) {
           nodes {
-            id title handle status descriptionHtml totalInventory
+            id title handle status descriptionHtml totalInventory vendor productType
             seo { title description }
             featuredImage { id }
+            priceRangeV2 { minVariantPrice { amount currencyCode } }
           }
           pageInfo { hasNextPage endCursor }
         }
       }`,
       { first: Math.min(PAGE_SIZE, limit - products.length), after: cursor },
     )
-    if (!page.ok) {
-      res.status(page.status).json({ ok: false, code: page.code, error: page.error })
-      return
-    }
+    if (!page.ok) return { errorStatus: page.status, code: page.code, error: page.error }
     const nodes = Array.isArray(page.data?.products?.nodes) ? page.data.products.nodes : []
     products.push(...nodes)
     hasNext = page.data?.products?.pageInfo?.hasNextPage === true
     cursor = str(page.data?.products?.pageInfo?.endCursor)
     if (!cursor) hasNext = false
   }
+  return { products, truncated: hasNext }
+}
+
+const priceOf = (p: ProductNode): number | null => {
+  const raw = p.priceRangeV2?.minVariantPrice?.amount
+  const n = typeof raw === 'string' ? Number(raw) : typeof raw === 'number' ? raw : NaN
+  return Number.isFinite(n) && n > 0 ? n : null
+}
+
+async function seoAudit(res: ApiResponse, rawLimit: unknown): Promise<void> {
+  const limit = Math.min(
+    MAX_AUDIT,
+    Math.max(1, typeof rawLimit === 'number' && Number.isFinite(rawLimit) ? Math.floor(rawLimit) : MAX_AUDIT),
+  )
+  const fetched = await fetchProducts(limit)
+  if ('errorStatus' in fetched) {
+    res.status(fetched.errorStatus).json({ ok: false, code: fetched.code, error: fetched.error })
+    return
+  }
+  const { products, truncated: hasNext } = fetched
 
   const titleCounts = new Map<string, number>()
   for (const p of products) {
@@ -292,6 +316,7 @@ async function seoAudit(res: ApiResponse, rawLimit: unknown): Promise<void> {
       id: str(p.id), title, handle: str(p.handle), status,
       seoTitle: str(p.seo?.title), metaDescription: str(p.seo?.description),
       descriptionLength, totalInventory: inventory,
+      price: priceOf(p), vendor: str(p.vendor), productType: str(p.productType),
       hasImage: Boolean(p.featuredImage?.id), issues,
     }
   })
@@ -312,6 +337,136 @@ async function seoAudit(res: ApiResponse, rawLimit: unknown): Promise<void> {
       withIssues: rows.filter(r => r.issues.length > 0).length,
     },
     rows,
+  })
+}
+
+
+// --- SEO fix batch: preview (read-only) + apply (founder-approved) ----------
+const truncateWords = (text: string, max: number): string => {
+  if (text.length <= max) return text
+  const cut = text.slice(0, max)
+  const lastSpace = cut.lastIndexOf(' ')
+  return (lastSpace > max * 0.6 ? cut.slice(0, lastSpace) : cut).trim().replace(/[\s\-|,]+$/, '')
+}
+
+const proposeSeoTitle = (title: string): string => {
+  const suffix = /price in bangladesh/i.test(title)
+    ? ' | Pet Care Vet'
+    : ' Price in Bangladesh | Pet Care Vet'
+  return truncateWords(title, 70 - suffix.length) + suffix
+}
+
+const formatPrice = (price: number): string =>
+  Number.isInteger(price) ? price.toLocaleString('en-IN') : price.toFixed(2)
+
+const proposeMeta = (title: string, price: number | null): string => {
+  const tail = price !== null
+    ? ` online in Bangladesh at \u09F3${formatPrice(price)}. Genuine product from Pet Care Vet, Faridpur \u2014 cash on delivery nationwide. Order now!`
+    : ' online in Bangladesh. Genuine product from Pet Care Vet, Faridpur \u2014 cash on delivery nationwide. Order now!'
+  return `Buy ${truncateWords(title, 160 - 4 - tail.length)}${tail}`
+}
+
+async function seoFixPreview(res: ApiResponse): Promise<void> {
+  const fetched = await fetchProducts(MAX_AUDIT)
+  if ('errorStatus' in fetched) {
+    res.status(fetched.errorStatus).json({ ok: false, code: fetched.code, error: fetched.error })
+    return
+  }
+  const proposals = []
+  let proposedTitles = 0
+  let proposedMetas = 0
+  const byStatus: Record<string, { products: number; titles: number; metas: number }> = {}
+  for (const p of fetched.products) {
+    const status = str(p.status) ?? 'UNKNOWN'
+    if (status !== 'ACTIVE' && status !== 'DRAFT') continue
+    const title = str(p.title) ?? '(untitled)'
+    const currentSeoTitle = str(p.seo?.title)
+    const currentMeta = str(p.seo?.description)
+    const proposedSeoTitle = currentSeoTitle ? null : proposeSeoTitle(title)
+    const proposedMeta = currentMeta ? null : proposeMeta(title, priceOf(p))
+    if (!proposedSeoTitle && !proposedMeta) continue
+    if (proposedSeoTitle) proposedTitles++
+    if (proposedMeta) proposedMetas++
+    const bucket = (byStatus[status] ??= { products: 0, titles: 0, metas: 0 })
+    bucket.products++
+    if (proposedSeoTitle) bucket.titles++
+    if (proposedMeta) bucket.metas++
+    proposals.push({
+      id: str(p.id), title, handle: str(p.handle), status,
+      price: priceOf(p), vendor: str(p.vendor), productType: str(p.productType),
+      currentSeoTitle, currentMeta, proposedSeoTitle, proposedMeta,
+    })
+  }
+  res.status(200).json({
+    ok: true,
+    scanned: fetched.products.length,
+    truncated: fetched.truncated,
+    counts: { products: proposals.length, proposedTitles, proposedMetas, byStatus },
+    proposals,
+  })
+}
+
+const MAX_APPLY = 150
+
+async function seoFixApply(res: ApiResponse, rawItems: unknown): Promise<void> {
+  if (!Array.isArray(rawItems) || rawItems.length === 0) {
+    res.status(400).json({ ok: false, code: 'bad_request', error: 'items must be a non-empty array of { id, seoTitle?, metaDescription? }.' })
+    return
+  }
+  if (rawItems.length > MAX_APPLY) {
+    res.status(400).json({ ok: false, code: 'bad_request', error: `Too many items: max ${MAX_APPLY} per request. Split the approved batch.` })
+    return
+  }
+  const results: { id: string | null; ok: boolean; error?: string }[] = []
+  for (const raw of rawItems) {
+    const item = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+    const id = str(item.id)
+    const seoTitle = str(item.seoTitle)
+    const metaDescription = str(item.metaDescription)
+    if (!id || !/^gid:\/\/shopify\/Product\/\d+$/.test(id)) {
+      results.push({ id, ok: false, error: 'Invalid product id.' })
+      continue
+    }
+    if (!seoTitle && !metaDescription) {
+      results.push({ id, ok: false, error: 'Nothing to update: provide seoTitle and/or metaDescription.' })
+      continue
+    }
+    const seo: Record<string, string> = {}
+    if (seoTitle) seo.title = seoTitle.slice(0, 255)
+    if (metaDescription) seo.description = metaDescription.slice(0, 320)
+    const mutation = await shopifyGraphql<{
+      productUpdate?: {
+        product?: { id?: unknown } | null
+        userErrors?: { field?: unknown; message?: unknown }[]
+      }
+    }>(
+      `mutation($input: ProductInput!) {
+        productUpdate(input: $input) {
+          product { id }
+          userErrors { field message }
+        }
+      }`,
+      { input: { id, seo } },
+    )
+    if (!mutation.ok) {
+      results.push({ id, ok: false, error: mutation.error ?? 'Shopify mutation failed.' })
+      continue
+    }
+    const userErrors = Array.isArray(mutation.data?.productUpdate?.userErrors)
+      ? mutation.data.productUpdate.userErrors
+      : []
+    if (userErrors.length > 0 || !mutation.data?.productUpdate?.product?.id) {
+      const msg = userErrors.map(e => str(e.message)).filter(Boolean).join('; ')
+      results.push({ id, ok: false, error: msg || 'Shopify did not update the product.' })
+      continue
+    }
+    results.push({ id, ok: true })
+  }
+  const applied = results.filter(r => r.ok).length
+  res.status(200).json({
+    ok: true,
+    counts: { requested: results.length, applied, failed: results.length - applied },
+    results,
   })
 }
 
@@ -344,5 +499,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
   const action = parsed.body.action
   if (action === 'summary') return summary(res)
   if (action === 'seo_audit') return seoAudit(res, parsed.body.limit)
-  res.status(400).json({ ok: false, error: "Unknown action. Use 'summary' or 'seo_audit'.", code: 'bad_request' })
+  if (action === 'seo_fix_preview') return seoFixPreview(res)
+  if (action === 'seo_fix_apply') return seoFixApply(res, parsed.body.items)
+  res.status(400).json({ ok: false, error: "Unknown action. Use 'summary', 'seo_audit', 'seo_fix_preview' or 'seo_fix_apply'.", code: 'bad_request' })
 }

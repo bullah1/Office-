@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { CalendarPlus, Check, Mic, MicOff, NotebookPen, PhoneOff, Send, Video, VideoOff } from 'lucide-react'
 import { meetings, type Employee } from '../data/mock'
 import { Avatar, Card, PageHead } from '../components/ui'
+import { getOpenRouterStatus, sendOpenRouterChat, type ChatMessage } from '../lib/openrouter'
 
 interface Msg { who: string; text: string; time: string }
 const seed: Msg[] = [
@@ -25,18 +26,41 @@ export default function Meeting({ employees, toast }: { employees: Employee[]; t
   const [newDecision, setNewDecision] = useState('')
   const [scheduled, setScheduled] = useState<string[]>([])
   const replyIdx = useRef(0)
+  const [typing, setTyping] = useState(false)
+  const [aiLive, setAiLive] = useState<boolean | null>(null)
+  const [aiModel, setAiModel] = useState<string | undefined>(undefined)
+  useEffect(() => { let live = true; getOpenRouterStatus().then(st => { if (live) { setAiLive(st.state === 'connected'); setAiModel(st.model) } }); return () => { live = false } }, [])
   const logRef = useRef<HTMLDivElement>(null)
   const live = meetings.find(m => m.status === 'live')!
   const attendees = live.attendees.map(n => employees.find(e => e.name === n)).filter(Boolean) as Employee[]
 
-  useEffect(() => { logRef.current?.scrollTo({ top: logRef.current.scrollHeight, behavior: 'smooth' }) }, [msgs])
+  useEffect(() => { logRef.current?.scrollTo({ top: logRef.current.scrollHeight, behavior: 'smooth' }) }, [msgs, typing])
 
-  const send = () => {
-    const text = draft.trim(); if (!text) return
+  const send = async () => {
+    const text = draft.trim(); if (!text || typing) return
     const now = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
-    setMsgs(m => [...m, { who: 'You (Founder)', text, time: now }]); setDraft('')
-    const reply = replies[replyIdx.current++ % replies.length]
-    setTimeout(() => setMsgs(m => [...m, { who: 'Aria Vale', text: reply, time: now }]), 900)
+    const history = [...msgs, { who: 'You (Founder)', text, time: now }]
+    setMsgs(history); setDraft(''); setTyping(true)
+    const system: ChatMessage = { role: 'system', content: [
+      'You are Aria Vale, Chief of Staff of ORBIT AI OFFICE, replying to the founder Rabibullah Rakib in a live meeting chat.',
+      `Meeting: ${live.title} (${live.time}). Agenda: ${live.agenda.join('; ')}.`,
+      `Decisions so far: ${decisions.join('; ') || 'none yet'}.`,
+      'Be concise (1-3 short sentences), practical, and never invent numbers. Reply in the same language the founder used — Bangla, Banglish or English.',
+    ].join(' ') }
+    const convo: ChatMessage[] = history.slice(-12).map(m => m.who === 'You (Founder)'
+      ? { role: 'user', content: m.text }
+      : { role: 'assistant', content: m.who === 'Aria Vale' ? m.text : `${m.who}: ${m.text}` })
+    const r = await sendOpenRouterChat([system, ...convo], 'Aria Vale')
+    setTyping(false)
+    if (r.ok && r.reply) {
+      setAiLive(true); if (r.model) setAiModel(r.model)
+      setMsgs(m => [...m, { who: 'Aria Vale', text: r.reply!, time: now }])
+    } else {
+      // Honest fallback: canned demo reply, indicator below says so.
+      setAiLive(false)
+      const reply = replies[replyIdx.current++ % replies.length]
+      setMsgs(m => [...m, { who: 'Aria Vale', text: reply, time: now }])
+    }
   }
   const emp = (name: string) => employees.find(e => e.name === name)
 
@@ -96,11 +120,20 @@ export default function Meeting({ employees, toast }: { employees: Employee[]; t
               <Avatar initials={e?.initials ?? 'RR'} color={e?.color ?? '#344054'} size={32} />
               <div><b>{m.who}</b><small>{m.time}</small><p>{m.text}</p></div>
             </div> })}
+            {typing && <div className="chat-msg" role="status" aria-label="Aria Vale is typing">
+              <Avatar initials="AV" color="#1d4ed8" size={32} />
+              <div><b>Aria Vale</b><p className="typing-dots"><i /><i /><i /></p></div>
+            </div>}
           </div>
+          <p className="ai-indicator">
+            <span className={`pill ${aiLive ? 'pill-working' : 'pill-idle'}`}><i />
+              {aiLive === null ? 'AI: checking OpenRouter…' : aiLive ? `AI: OpenRouter free model${aiModel ? ` (${aiModel})` : ''}` : 'AI: demo reply — OpenRouter not configured'}
+            </span>
+          </p>
           <div className="chat-input">
             <input className="input" value={draft} onChange={e => setDraft(e.target.value)}
               onKeyDown={e => e.key === 'Enter' && send()} placeholder="Message the room…" aria-label="Message the room" />
-            <button className="btn primary" onClick={send} aria-label="Send message"><Send size={15} /></button>
+            <button className="btn primary" onClick={send} disabled={typing} aria-label="Send message"><Send size={15} /></button>
           </div>
         </Card>
 

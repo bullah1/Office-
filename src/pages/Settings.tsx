@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
-import { Building2, RotateCcw, Save } from 'lucide-react'
+import { AlertCircle, Building2, CheckCircle2, KeyRound, Loader2, PlugZap, RotateCcw, Save } from 'lucide-react'
+import { getOpenRouterStatus, sendOpenRouterChat, type OpenRouterStatus } from '../lib/openrouter'
 import { Card, PageHead } from '../components/ui'
 
 interface SettingsState {
@@ -19,6 +20,24 @@ export default function Settings({ toast }: { toast: (m: string) => void }) {
     try { return { ...defaults, ...JSON.parse(localStorage.getItem(KEY) ?? '{}') } } catch { return defaults }
   })
   const [dirty, setDirty] = useState(false)
+  const [orStatus, setOrStatus] = useState<OpenRouterStatus | null>(null)
+  const [testing, setTesting] = useState(false)
+  const [testResult, setTestResult] = useState<string | null>(null)
+  useEffect(() => { let live = true; getOpenRouterStatus().then(st => { if (live) setOrStatus(st) }); return () => { live = false } }, [])
+  const testConnection = async () => {
+    if (!orStatus || orStatus.state !== 'connected') {
+      setTestResult(orStatus?.state === 'unavailable'
+        ? 'Server function unavailable here — this preview cannot reach /api/chat. Deploy (or run a local server) and add the key, then test again.'
+        : 'Not configured yet — add OPENROUTER_API_KEY to the server environment first, then test again.')
+      return
+    }
+    setTesting(true); setTestResult(null)
+    const r = await sendOpenRouterChat([{ role: 'user', content: 'Reply with exactly: ORBIT connected.' }], 'Aria Vale')
+    setTesting(false)
+    setTestResult(r.ok ? `Connected — ${r.model ?? 'free model'} replied: “${r.reply}”` : `Test failed: ${r.error}`)
+    if (r.ok) toast('OpenRouter connection works')
+  }
+  const orLabel = orStatus === null ? 'Checking…' : orStatus.state === 'connected' ? 'Connected' : orStatus.state === 'not-configured' ? 'Not configured yet' : 'Local preview — server unavailable'
   const set = <K extends keyof SettingsState>(k: K, v: SettingsState[K]) => { setS(prev => ({ ...prev, [k]: v })); setDirty(true) }
   useEffect(() => { /* settings load once from localStorage */ }, [])
 
@@ -80,11 +99,30 @@ export default function Settings({ toast }: { toast: (m: string) => void }) {
             <div><small>Plan</small><b>Founder — Phase 1</b></div>
             <div><small>AI employees</small><b>Up to 25</b></div>
             <div><small>Data</small><b>Structured mock data</b></div>
-            <div><small>Live APIs</small><b>Not connected yet</b></div>
+            <div><small>Live APIs</small><b>{orStatus?.state === 'connected' ? 'OpenRouter connected' : 'OpenRouter ready — key pending'}</b></div>
           </div>
-          <p className="small muted" style={{ marginTop: 14 }}>Phase 2 connects real model providers, persistent storage and authentication. Nothing here sends data anywhere.</p>
+          <p className="small muted" style={{ marginTop: 14 }}>OpenRouter is wired through a server-side proxy with a free model by default. Persistent storage and authentication come in Phase 2.</p>
         </Card>
       </div>
     </div>
+
+    <Card title="OpenRouter connection" sub="Real AI replies for the Meeting Room — key stays on the server, never in the browser or repo" className="mt">
+      <div className="or-status">
+        <span className={`pill ${orStatus?.state === 'connected' ? 'pill-working' : orStatus?.state === 'not-configured' ? 'pill-meeting' : 'pill-idle'}`}>
+          {orStatus === null ? <Loader2 size={13} className="spin" /> : orStatus.state === 'connected' ? <CheckCircle2 size={13} /> : <AlertCircle size={13} />}
+          {orLabel}
+        </span>
+        <span className="small muted">Model: <span className="code-chip">{orStatus?.model ?? 'openrouter/free'}</span> — free models only, safe with a $0 balance. The server chooses the model; the browser cannot switch to a paid one.</span>
+        <button className="btn ghost small" onClick={testConnection} disabled={testing}>
+          {testing ? <Loader2 size={14} className="spin" /> : <PlugZap size={14} />} Test connection
+        </button>
+      </div>
+      {testResult && <p className="or-test-result" role="status">{testResult}</p>}
+      <ol className="or-steps">
+        <li><KeyRound size={15} /><span>At <b>openrouter.ai/keys</b>, create a <b>separate</b> key named <span className="code-chip">orbit-office</span> and set a credit limit on it.</span></li>
+        <li><PlugZap size={15} /><span>Add it as <span className="code-chip">OPENROUTER_API_KEY</span> in <b>Vercel → Project → Settings → Environment Variables</b> (for local dev, put it in <span className="code-chip">.env.local</span> and run a local server — the static preview has no server function).</span></li>
+        <li><AlertCircle size={15} /><span>Never paste the key in chat, code or this public repo. Optional: <span className="code-chip">OPENROUTER_MODEL</span> overrides the model server-side; leave it as <span className="code-chip">openrouter/free</span> to stay free.</span></li>
+      </ol>
+    </Card>
   </>
 }

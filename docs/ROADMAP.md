@@ -13,7 +13,8 @@ the founder assigns, approves and reads reports.
      founder approval.
 
 2. **Shopify store operations + product SEO**
-   - Connect Shopify (custom app token, server-side only).
+   - Connect Shopify (Dev Dashboard app, client credentials server-side only;
+     app installed on Pet Care Vet 2026-12-30, SEO audit endpoint live).
    - Audit all products: SEO title/meta, description quality, missing fields,
      duplicate listings, zero-stock-but-active products.
    - AI proposes SEO fixes in batches; founder approves; then applied to store.

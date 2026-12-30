@@ -315,11 +315,19 @@ input[type=range]{accent-color:var(--accent);width:100%}
 .legend-chip i{width:10px;height:10px;border-radius:50%}
 .legend-chip b{color:var(--ink)}
 .office-pan-hint{display:none;margin-left:auto;font-size:12px;color:var(--faint);font-weight:600}
+.office-controls{display:inline-flex;align-items:center;gap:6px;margin-left:auto}
+.office-ctl{display:inline-flex;align-items:center;gap:5px;height:32px;min-width:32px;justify-content:center;
+  padding:0 8px;border:1px solid var(--line);border-radius:9px;background:#fff;color:var(--ink-2);
+  font-size:12.5px;font-weight:650;transition:border-color .15s,background .15s}
+.office-ctl:hover:not(:disabled){border-color:#c7d2e4;background:var(--line-2)}
+.office-ctl:disabled{opacity:.4;cursor:not-allowed}
+.office-ctl[aria-pressed="true"]{background:var(--accent-soft);border-color:#c7d7fc;color:var(--accent)}
+.office-zoom-label{font-size:12.5px;font-weight:700;color:var(--muted);min-width:38px;text-align:center}
 .office-scroll{overflow-x:auto;overflow-y:hidden;-webkit-overflow-scrolling:touch}
-.office-stage{position:relative;min-width:840px}
+.office-stage{position:relative;min-width:840px;margin:0 auto;transition:width .35s ease,min-width .35s ease}
 .office-stage svg{display:block;width:100%;height:auto}
-.room-floor{cursor:pointer;transition:filter .15s}
-.room-floor:hover{filter:brightness(.965)}
+.room-floor{cursor:pointer;transition:filter .18s}
+.room-floor:hover{filter:brightness(1.045) saturate(1.25)}
 .room-label{position:absolute;transform:translate(-50%,-50%);display:inline-flex;align-items:center;gap:6px;
   background:rgba(255,255,255,.88);backdrop-filter:blur(3px);border:1px solid rgba(16,24,40,.10);
   color:var(--ink-2);font-size:10.5px;font-weight:800;letter-spacing:.09em;text-transform:uppercase;
@@ -328,10 +336,53 @@ input[type=range]{accent-color:var(--accent);width:100%}
 .room-label:hover{background:#fff;transform:translate(-50%,-50%) scale(1.06)}
 .room-label-count{background:var(--ink);color:#fff;border-radius:99px;font-size:10px;padding:0 6px;letter-spacing:0}
 .person-btn{position:absolute;transform:translate(-50%,-96%);display:flex;flex-direction:column;align-items:center;gap:2px;padding:2px;border-radius:14px}
+.person-shadow{position:absolute;left:50%;bottom:-3px;width:27px;height:8px;transform:translateX(-50%);
+  border-radius:50%;background:radial-gradient(ellipse at center,rgba(16,24,40,.30),transparent 70%);pointer-events:none}
+.person-inner{display:flex;flex-direction:column;align-items:center;gap:2px;will-change:transform}
 .person-avatar{position:relative;width:32px;height:32px;border-radius:50%;color:#fff;font-weight:750;font-size:11px;
   display:grid;place-items:center;border:2.5px solid #fff;box-shadow:0 4px 10px rgba(16,24,40,.28);transition:transform .15s}
-.person-btn:hover .person-avatar,.person-btn:focus-visible .person-avatar{transform:scale(1.14)}
+.person-btn:hover .person-avatar,.person-btn:focus-visible .person-avatar{transform:scale(1.16) translateY(-2px)}
+.person-btn:hover .person-name,.person-btn:focus-visible .person-name{background:var(--ink);color:#fff}
 .person-dot{position:absolute;right:-2px;bottom:-2px;width:12px;height:12px;border-radius:50%;border:2px solid #fff}
+.person-dot.dot-working{animation:dotPulse 2.2s ease-out infinite}
+.person-dot.dot-meeting{animation:dotPulse 1.7s ease-out infinite}
+@keyframes dotPulse{0%{box-shadow:0 0 0 0 rgba(18,183,106,.45)}70%{box-shadow:0 0 0 6px rgba(18,183,106,0)}100%{box-shadow:0 0 0 0 rgba(18,183,106,0)}}
+/* status body language */
+.person-working{animation:typingBob 1.5s ease-in-out infinite}
+.person-meeting{animation:nodBob 2.6s ease-in-out infinite}
+.person-idle{animation:idleSway 3.8s ease-in-out infinite}
+.person-paused{animation:restBreath 4.6s ease-in-out infinite}
+@keyframes typingBob{0%,100%{transform:translateY(0) rotate(-1.1deg)}50%{transform:translateY(-2.4px) rotate(1.1deg)}}
+@keyframes nodBob{0%,100%{transform:translateY(0)}50%{transform:translateY(-1.8px)}}
+@keyframes idleSway{0%,100%{transform:rotate(-2deg) translateY(0)}50%{transform:rotate(2deg) translateY(-1.4px)}}
+@keyframes restBreath{0%,100%{transform:scale(1)}50%{transform:scale(1.025)}}
+/* walking: desk -> room front line -> destination -> back, pausing at each end.
+   Hover/focus freezes the walker so they stay easy to click. */
+.walker{animation-name:walkTrip;animation-timing-function:ease-in-out;animation-iteration-count:infinite;will-change:left,top}
+.walker:hover,.walker:focus-visible{animation-play-state:paused}
+.walker:hover .person-inner,.walker:focus-visible .person-inner{animation-play-state:paused}
+@keyframes walkTrip{
+  0%,10%{left:var(--x0);top:var(--y0)}
+  24%{left:var(--x1);top:var(--y1)}
+  40%,56%{left:var(--x2);top:var(--y2)}
+  70%{left:var(--x1);top:var(--y1)}
+  84%,100%{left:var(--x0);top:var(--y0)}
+}
+.person-walking{animation:walkBob .62s ease-in-out infinite}
+@keyframes walkBob{0%,100%{transform:translateY(0) rotate(-2.4deg)}50%{transform:translateY(-3.6px) rotate(2.4deg)}}
+/* ambient scene animation */
+.tree{transform-box:fill-box;transform-origin:50% 92%;animation:treeSway 6.5s ease-in-out infinite alternate}
+@keyframes treeSway{from{transform:rotate(-1.3deg)}to{transform:rotate(1.3deg)}}
+.daylight{animation:dayDrift 26s ease-in-out infinite alternate}
+@keyframes dayDrift{from{transform:translate(-70px,-16px)}to{transform:translate(190px,42px)}}
+.monitor-glow{animation:monitorGlow 3.2s ease-in-out infinite}
+@keyframes monitorGlow{0%,100%{opacity:.45}50%{opacity:.88}}
+.chart-bar{transform-box:fill-box;transform-origin:50% 100%;animation:chartGrow 2.4s ease-in-out infinite alternate}
+@keyframes chartGrow{from{transform:scaleY(.45)}to{transform:scaleY(1)}}
+.lamp-glow{animation:lampGlow 3.6s ease-in-out infinite}
+@keyframes lampGlow{0%,100%{opacity:.72}50%{opacity:1}}
+/* animation toggle off */
+.office-card.anim-off .office-stage *{animation:none!important}
 .person-name{font-size:10px;font-weight:750;color:var(--ink-2);background:rgba(255,255,255,.92);
   padding:0 7px;border-radius:99px;box-shadow:0 1px 4px rgba(16,24,40,.16);white-space:nowrap;line-height:1.55}
 .founder-avatar{width:42px;height:42px;font-size:13px;background:#2e6bf0;border-color:#f5c542;box-shadow:0 0 0 2px #f5c542,0 5px 12px rgba(16,24,40,.3)}
@@ -351,7 +402,8 @@ input[type=range]{accent-color:var(--accent);width:100%}
 .room-card-sub{font-size:12.5px;color:var(--muted);line-height:1.45}
 .room-card .avatar-stack{margin-top:5px}
 @media(max-width:860px){
-  .office-pan-hint{display:block}
+  .office-pan-hint{display:block;margin-left:0;width:100%}
+  .office-controls{margin-left:0;flex-wrap:wrap}
   .office-legend{padding:12px 16px;gap:8px 14px}
   .office-detail{padding:12px 16px}
   .room-grid{grid-template-columns:1fr}

@@ -30,6 +30,11 @@ The Virtual Office page (`#office`) renders the whole company as an isometric fl
 Founder Desk, six department rooms, Meeting Room, Lounge and Kitchen among trees —
 placing every employee by live status (meeting → Meeting Room, paused → Lounge,
 otherwise their department desk). Clicking a person opens their profile drawer.
+The floor is alive: a few employees periodically walk to the kitchen, lounge or
+meeting door and back (hover/focus freezes a walker so they stay clickable),
+others type, nod, sway or rest by status, trees sway, daylight drifts and the
+meeting screen chart animates. Zoom in/out/fit controls and an animation
+on/off toggle (persisted, respects `prefers-reduced-motion`) sit in the legend.
 
 State lives in `App` (employees, tasks) and flows down as props, so a status change on the
 board updates the overview counts, sidebar badges and profile drawer instantly. Settings

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity as ActivityIcon, Armchair, BarChart3, Bell, Building2, CheckCircle2, ChevronsLeft, ChevronsRight,
   Gauge, LayoutDashboard, ListChecks, Menu, Orbit, PlugZap, Search, Settings as SettingsIcon,
-  Users, Video, X,
+  LogOut, Users, Video, X,
 } from 'lucide-react'
 import {
   activity, initialEmployees, initialTasks, money,
@@ -19,6 +19,12 @@ import ActivityPage from './pages/Activity'
 import Reports from './pages/Reports'
 import ApiUsage from './pages/ApiUsage'
 import Settings from './pages/Settings'
+import Login from './pages/Login'
+import {
+  ensureFreshSession, fetchEmployees, fetchTasks, getSession, insertAgentRun, insertEmployee,
+  insertTask, isSupabaseConfigured, logActivity, signOut, updateEmployeeStatus, updateTaskStatus,
+  type Session,
+} from './lib/supabase'
 
 const NAV: { section: string; items: { id: PageId; label: string; icon: typeof Gauge }[] }[] = [
   { section: 'Company', items: [
@@ -56,6 +62,10 @@ export default function App() {
   const [showResults, setShowResults] = useState(false)
   const [showNotifs, setShowNotifs] = useState(false)
   const toastTimer = useRef<number>(0)
+  const dbConfigured = isSupabaseConfigured()
+  const [session, setSession] = useState<Session | null>(() => (dbConfigured ? getSession() : null))
+  const [dbLive, setDbLive] = useState(false)
+  const dbReady = dbConfigured && session !== null
 
   const toast = (m: string) => {
     setToastMsg(m); window.clearTimeout(toastTimer.current)
@@ -63,11 +73,78 @@ export default function App() {
   }
   const go = (p: PageId) => { setPage(p); window.location.hash = p; setMobileOpen(false); setShowResults(false); window.scrollTo({ top: 0 }) }
 
-  const togglePause = (id: string) => setEmployees(es => es.map(e => e.id === id
-    ? { ...e, status: e.status === 'paused' ? 'idle' : 'paused', load: e.status === 'paused' ? 20 : 0,
-        focus: e.status === 'paused' ? 'Resumed — awaiting assignment' : 'Paused by founder' } : e))
-  const setTaskStatus = (id: string, s: TaskStatus) => setTasks(ts => ts.map(t => t.id === id
-    ? { ...t, status: s, progress: s === 'done' ? 100 : s === 'backlog' ? Math.min(t.progress, 10) : t.progress } : t))
+  const persist = (work: Promise<void>, failMsg: string) => {
+    if (!dbReady) return
+    work.catch(() => toast(failMsg))
+  }
+  const togglePause = (id: string) => {
+    const emp = employees.find(e => e.id === id)
+    setEmployees(es => es.map(e => e.id === id
+      ? { ...e, status: e.status === 'paused' ? 'idle' : 'paused', load: e.status === 'paused' ? 20 : 0,
+          focus: e.status === 'paused' ? 'Resumed — awaiting assignment' : 'Paused by founder' } : e))
+    if (emp) {
+      const paused = emp.status !== 'paused'
+      persist(updateEmployeeStatus(id, paused ? 'paused' : 'idle', paused ? 0 : 20,
+        paused ? 'Paused by founder' : 'Resumed — awaiting assignment'),
+        'Could not save employee status to database')
+      persist(logActivity({ actor: 'You', action: paused ? 'paused' : 'resumed', target: emp.name,
+        kind: 'system', dept: emp.dept }), 'Could not log activity')
+    }
+  }
+  const setTaskStatus = (id: string, s: TaskStatus) => {
+    const task = tasks.find(t => t.id === id)
+    const progress = s === 'done' ? 100 : s === 'backlog' ? Math.min(task?.progress ?? 0, 10) : task?.progress
+    setTasks(ts => ts.map(t => t.id === id ? { ...t, status: s, progress: progress ?? t.progress } : t))
+    persist(updateTaskStatus(id, s, progress), 'Could not save task status to database')
+    if (task) persist(logActivity({ actor: 'You', action: `moved ${id} to`, target: s,
+      kind: 'task', dept: task.dept, taskId: id }), 'Could not log activity')
+  }
+  const addTask = (t: Task) => {
+    setTasks(ts => [t, ...ts])
+    persist(insertTask(t).then(() => logActivity({ actor: 'You', action: 'created task', target: t.title,
+      kind: 'task', dept: t.dept, taskId: t.id })), 'Could not save new task to database')
+  }
+  const addEmployee = (e: Employee) => {
+    setEmployees(es => [e, ...es])
+    persist(insertEmployee(e).then(() => logActivity({ actor: 'You', action: 'hired', target: e.name,
+      kind: 'system', dept: e.dept })), 'Could not save new employee to database')
+  }
+  const recordAgentRun = (task: Task, result: { ok: boolean; output?: string; needsApproval?: boolean;
+    approvalReason?: string; model?: string; usage?: Record<string, number>; error?: string }) => {
+    persist(insertAgentRun({
+      taskId: task.id, employeeName: task.assignee,
+      status: result.ok ? 'succeeded' : 'failed', model: result.model ?? '',
+      output: result.output ?? '', needsApproval: result.needsApproval ?? false,
+      approvalReason: result.approvalReason ?? '', usage: result.usage, error: result.error,
+    }).then(() => logActivity({ actor: task.assignee, action: result.ok ? 'completed agent run on' : 'agent run failed on',
+      target: task.title, kind: 'task', dept: task.dept, taskId: task.id })),
+      'Could not save agent run to database')
+  }
+
+  // Load real data when Supabase is configured and the founder is signed in.
+  // Any failure falls back to Phase 1 mock data with an honest toast.
+  useEffect(() => {
+    if (!dbConfigured) return
+    let live = true
+    ensureFreshSession().then(s => { if (live) setSession(s) })
+    return () => { live = false }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  useEffect(() => {
+    if (!dbReady) { setDbLive(false); return }
+    let live = true
+    Promise.all([fetchEmployees(), fetchTasks()])
+      .then(([emps, tsks]) => {
+        if (!live) return
+        if (emps.length) setEmployees(emps)
+        if (tsks.length) setTasks(tsks)
+        setDbLive(true)
+        toast('Connected to Supabase — live company data loaded')
+      })
+      .catch(() => { if (live) toast('Database load failed — showing demo data') })
+    return () => { live = false }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dbReady])
 
   const reviewCount = tasks.filter(t => t.status === 'review').length
   const badges: Partial<Record<PageId, { n: number; warn?: boolean }>> = {
@@ -94,6 +171,13 @@ export default function App() {
   const profileTasks = profile ? tasks.filter(t => t.assignee === profile.name) : []
   const liveProfile = profile ? employees.find(e => e.id === profile.id) ?? profile : null
 
+  if (dbConfigured && !session) {
+    return <>
+      <Login onSignedIn={s => { setSession(s); toast('Welcome back, founder') }} />
+      {toastMsg && <div className="toast" role="status"><CheckCircle2 size={17} color="#32d583" />{toastMsg}</div>}
+    </>
+  }
+
   return <div className="shell">
     {mobileOpen && <div className="scrim" onClick={() => setMobileOpen(false)} />}
     <aside className={`sidebar ${collapsed ? 'collapsed' : ''} ${mobileOpen ? 'open' : ''}`} aria-label="Primary">
@@ -115,8 +199,11 @@ export default function App() {
       <div className="side-foot">
         <div className="founder">
           <Avatar initials="RR" color="#2e6bf0" size={36} />
-          <span className="side-foot-text"><b>Rabibullah Rakib</b><small>Founder · Admin</small></span>
+          <span className="side-foot-text"><b>Rabibullah Rakib</b><small>{dbLive ? `Founder · ${session?.email || 'database live'}` : 'Founder · Admin'}</small></span>
         </div>
+        {dbReady && <button className="signout-btn" onClick={() => { void signOut(); setSession(null); setDbLive(false); toast('Signed out') }}>
+          <LogOut size={15} /><span>Sign out</span>
+        </button>}
         <button className="collapse-btn" onClick={() => setCollapsed(!collapsed)} aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}>
           {collapsed ? <ChevronsRight size={16} /> : <><ChevronsLeft size={16} /> Collapse</>}
         </button>
@@ -167,13 +254,14 @@ export default function App() {
       </header>
 
       <main className="content">
+        {dbConfigured && !dbLive && <div className="db-banner" role="status">Database configured — loading live data… if this stays, check Supabase schema and sign-in.</div>}
         {page === 'overview' && <Overview employees={employees} tasks={tasks} go={go} openEmployee={setProfile} setTaskStatus={setTaskStatus} toast={toast} />}
         {page === 'office' && <Office employees={employees} go={go} openEmployee={setProfile} />}
         {page === 'employees' && <Employees employees={employees} tasks={tasks} togglePause={togglePause}
-          addEmployee={e => setEmployees(es => [e, ...es])} toast={toast} openEmployee={setProfile} />}
+          addEmployee={addEmployee} toast={toast} openEmployee={setProfile} />}
         {page === 'departments' && <Departments employees={employees} tasks={tasks} go={go} openEmployee={setProfile} />}
         {page === 'tasks' && <Tasks tasks={tasks} employees={employees} setTaskStatus={setTaskStatus}
-          addTask={t => setTasks(ts => [t, ...ts])} toast={toast} />}
+          addTask={addTask} toast={toast} recordAgentRun={recordAgentRun} />}
         {page === 'meeting' && <Meeting employees={employees} toast={toast} />}
         {page === 'activity' && <ActivityPage employees={employees} toast={toast} />}
         {page === 'reports' && <Reports employees={employees} tasks={tasks} toast={toast} />}

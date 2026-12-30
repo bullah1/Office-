@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
-import { AlertCircle, Building2, CheckCircle2, KeyRound, Loader2, PlugZap, RotateCcw, Save } from 'lucide-react'
+import { AlertCircle, Building2, CheckCircle2, Database, KeyRound, Loader2, Megaphone, PlugZap, RotateCcw, Save } from 'lucide-react'
 import { getOpenRouterStatus, sendOpenRouterChat, type OpenRouterStatus } from '../lib/openrouter'
 import { Card, PageHead } from '../components/ui'
+import { getSession, isSupabaseConfigured } from '../lib/supabase'
+import { fetchMetaInsights, getMetaStatus, type MetaInsights, type MetaState } from '../lib/meta'
 
 interface SettingsState {
   office: string; founder: string; timezone: string; currency: string; workStart: string; workEnd: string
@@ -24,6 +26,20 @@ export default function Settings({ toast }: { toast: (m: string) => void }) {
   const [testing, setTesting] = useState(false)
   const [testResult, setTestResult] = useState<string | null>(null)
   useEffect(() => { let live = true; getOpenRouterStatus().then(st => { if (live) setOrStatus(st) }); return () => { live = false } }, [])
+  const [metaState, setMetaState] = useState<MetaState | null>(null)
+  const [metaInsights, setMetaInsights] = useState<MetaInsights | null>(null)
+  const [metaBusy, setMetaBusy] = useState(false)
+  const [metaError, setMetaError] = useState<string | null>(null)
+  useEffect(() => { let live = true; getMetaStatus().then(st => { if (live) setMetaState(st) }); return () => { live = false } }, [])
+  const loadMeta = async () => {
+    setMetaBusy(true); setMetaError(null)
+    const r = await fetchMetaInsights('last_7d')
+    setMetaBusy(false)
+    if (r.ok && r.insights) setMetaInsights(r.insights)
+    else setMetaError(r.error ?? 'Meta insights request failed.')
+  }
+  const sbConfigured = isSupabaseConfigured()
+  const sbSession = sbConfigured ? getSession() : null
   const testConnection = async () => {
     if (!orStatus || orStatus.state !== 'connected') {
       setTestResult(orStatus?.state === 'unavailable'
@@ -53,7 +69,7 @@ export default function Settings({ toast }: { toast: (m: string) => void }) {
   ]
 
   return <>
-    <PageHead eyebrow="Configuration" title="Office Settings" sub="How your AI company runs. Changes save to this browser in Phase 1 and apply across the workspace.">
+    <PageHead eyebrow="Configuration" title="Office Settings" sub="How your AI company runs, and which services are connected.">
       <button className="btn ghost" onClick={reset}><RotateCcw size={15} /> Reset defaults</button>
       <button className="btn primary" onClick={save} disabled={!dirty}><Save size={15} /> {dirty ? 'Save changes' : 'Saved'}</button>
     </PageHead>
@@ -94,35 +110,93 @@ export default function Settings({ toast }: { toast: (m: string) => void }) {
               onClick={() => set(t.key, !s[t.key])} />
           </div>)}
         </Card>
-        <Card title="Your plan" sub="Phase 1 frontend foundation">
+        <Card title="Your plan" sub="Phase 2 — database, agent harness, integrations">
           <div className="kv" style={{ margin: 0 }}>
-            <div><small>Plan</small><b>Founder — Phase 1</b></div>
+            <div><small>Plan</small><b>Founder — Phase 2</b></div>
             <div><small>AI employees</small><b>Up to 25</b></div>
-            <div><small>Data</small><b>Structured mock data</b></div>
+            <div><small>Data</small><b>{sbConfigured ? 'Supabase database' : 'Demo data (no database yet)'}</b></div>
             <div><small>Live APIs</small><b>{orStatus?.state === 'connected' ? 'OpenRouter connected' : 'OpenRouter ready — key pending'}</b></div>
           </div>
-          <p className="small muted" style={{ marginTop: 14 }}>OpenRouter is wired through a server-side proxy with a free model by default. Persistent storage and authentication come in Phase 2.</p>
+          <p className="small muted" style={{ marginTop: 14 }}>OpenRouter runs the agent harness through a server-side proxy (free model by default). Supabase adds persistent data + founder login; Meta Ads is read-only until you approve more.</p>
         </Card>
       </div>
     </div>
 
-    <Card title="OpenRouter connection" sub="Real AI replies for the Meeting Room — key stays on the server, never in the browser or repo" className="mt">
-      <div className="or-status">
-        <span className={`pill ${orStatus?.state === 'connected' ? 'pill-working' : orStatus?.state === 'not-configured' ? 'pill-meeting' : 'pill-idle'}`}>
-          {orStatus === null ? <Loader2 size={13} className="spin" /> : orStatus.state === 'connected' ? <CheckCircle2 size={13} /> : <AlertCircle size={13} />}
-          {orLabel}
-        </span>
-        <span className="small muted">Model: <span className="code-chip">{orStatus?.model ?? 'openrouter/free'}</span> — free models only, safe with a $0 balance. The server chooses the model; the browser cannot switch to a paid one.</span>
-        <button className="btn ghost small" onClick={testConnection} disabled={testing}>
-          {testing ? <Loader2 size={14} className="spin" /> : <PlugZap size={14} />} Test connection
-        </button>
+    <Card title="Integrations" sub="Connected services — secrets stay in server environment variables, never in the browser or repo" className="mt">
+      <div className="integration-row">
+        <span className="dept-icon" style={{ background: '#1d4ed8' }}><PlugZap size={19} /></span>
+        <div className="grow">
+          <div className="row-between" style={{ flexWrap: 'wrap' }}>
+            <b>OpenRouter — AI models &amp; agent harness</b>
+            <span className={`pill ${orStatus?.state === 'connected' ? 'pill-working' : orStatus?.state === 'not-configured' ? 'pill-meeting' : 'pill-idle'}`}>
+              {orStatus === null ? <Loader2 size={13} className="spin" /> : orStatus.state === 'connected' ? <CheckCircle2 size={13} /> : <AlertCircle size={13} />}
+              {orLabel}
+            </span>
+          </div>
+          <p>Model <span className="code-chip">{orStatus?.model ?? 'openrouter/free'}</span> — free models only, safe with a $0 balance; the server chooses the model.
+            Setup: create a separate <span className="code-chip">orbit-office</span> key with a credit limit at openrouter.ai/keys, add it as
+            <span className="code-chip">OPENROUTER_API_KEY</span> in Vercel → Settings → Environment Variables, then <b>redeploy</b> (env changes only apply to new deployments).
+            Never paste the key in chat, code or this public repo.</p>
+          <div style={{ marginTop: 10 }}>
+            <button className="btn ghost small" onClick={testConnection} disabled={testing}>
+              {testing ? <Loader2 size={14} className="spin" /> : <PlugZap size={14} />} Test connection
+            </button>
+          </div>
+          {testResult && <p className="or-test-result" role="status">{testResult}</p>}
+        </div>
       </div>
-      {testResult && <p className="or-test-result" role="status">{testResult}</p>}
-      <ol className="or-steps">
-        <li><KeyRound size={15} /><span>At <b>openrouter.ai/keys</b>, create a <b>separate</b> key named <span className="code-chip">orbit-office</span> and set a credit limit on it.</span></li>
-        <li><PlugZap size={15} /><span>Add it as <span className="code-chip">OPENROUTER_API_KEY</span> in <b>Vercel → Project → Settings → Environment Variables</b> (for local dev, put it in <span className="code-chip">.env.local</span> and run a local server — the static preview has no server function).</span></li>
-        <li><AlertCircle size={15} /><span>Never paste the key in chat, code or this public repo. Optional: <span className="code-chip">OPENROUTER_MODEL</span> overrides the model server-side; leave it as <span className="code-chip">openrouter/free</span> to stay free.</span></li>
-      </ol>
+
+      <div className="integration-row">
+        <span className="dept-icon" style={{ background: '#067647' }}><Database size={19} /></span>
+        <div className="grow">
+          <div className="row-between" style={{ flexWrap: 'wrap' }}>
+            <b>Supabase — database &amp; founder login</b>
+            <span className={`pill ${sbConfigured ? 'pill-working' : 'pill-meeting'}`}>
+              {sbConfigured ? <CheckCircle2 size={13} /> : <AlertCircle size={13} />}
+              {sbConfigured ? (sbSession ? `Connected · signed in${sbSession.email ? ' as ' + sbSession.email : ''}` : 'Configured · not signed in') : 'Not configured — demo mode'}
+            </span>
+          </div>
+          <p>{sbConfigured
+            ? 'Employees, tasks, agent runs and approvals persist in your Supabase project, protected by Row Level Security (founder account only).'
+            : <>Right now the site runs on demo data that resets on refresh. To connect: create a Supabase project, run <span className="code-chip">supabase/schema.sql</span> in the SQL Editor,
+              disable public sign-ups, create your founder user, then add <span className="code-chip">VITE_SUPABASE_URL</span> and <span className="code-chip">VITE_SUPABASE_ANON_KEY</span> in Vercel and redeploy.
+              The anon key is public-safe only because RLS blocks anonymous access — never use the service_role key here.</>}</p>
+        </div>
+      </div>
+
+      <div className="integration-row">
+        <span className="dept-icon" style={{ background: '#b54708' }}><Megaphone size={19} /></span>
+        <div className="grow">
+          <div className="row-between" style={{ flexWrap: 'wrap' }}>
+            <b>Meta Ads — read-only insights</b>
+            <span className={`pill ${metaState === 'connected' ? 'pill-working' : metaState === 'not-configured' ? 'pill-meeting' : 'pill-idle'}`}>
+              {metaState === null ? <Loader2 size={13} className="spin" /> : metaState === 'connected' ? <CheckCircle2 size={13} /> : <AlertCircle size={13} />}
+              {metaState === null ? 'Checking…' : metaState === 'connected' ? 'Connected (read-only)' : metaState === 'not-configured' ? 'Not connected yet' : 'Local preview — server unavailable'}
+            </span>
+          </div>
+          <p>Connect order: (1) link your Facebook account in <b>Meta Business</b> so the Page and Ad Account sit in one business with you as Admin;
+            (2) create a <b>system-user token</b> with <span className="code-chip">ads_read</span> only (Business Settings → System Users);
+            (3) add <span className="code-chip">META_ACCESS_TOKEN</span> and <span className="code-chip">META_AD_ACCOUNT_ID</span> as Vercel server environment variables yourself and redeploy.
+            Read-only first: ORBIT can report spend/results but cannot create ads or spend. Any future ad change needs your explicit approval first. Never paste the token in chat or the repo.</p>
+          {metaState === 'connected' && <div style={{ marginTop: 10 }}>
+            <button className="btn ghost small" onClick={loadMeta} disabled={metaBusy}>
+              {metaBusy ? <Loader2 size={14} className="spin" /> : <Megaphone size={14} />} Load last 7 days
+            </button>
+          </div>}
+          {metaError && <p className="agent-error" role="alert"><AlertCircle size={15} style={{ flex: '0 0 auto', marginTop: 1 }} /><span>{metaError}</span></p>}
+          {metaInsights && <div className="meta-metrics">
+            <div><small>Spend (7d)</small><b>{metaInsights.spend ?? '—'}{metaInsights.currency ? ' ' + metaInsights.currency : ''}</b></div>
+            <div><small>Impressions</small><b>{metaInsights.impressions?.toLocaleString() ?? '—'}</b></div>
+            <div><small>Clicks</small><b>{metaInsights.clicks?.toLocaleString() ?? '—'}</b></div>
+            <div><small>CTR</small><b>{metaInsights.ctr !== null ? metaInsights.ctr.toFixed(2) + '%' : '—'}</b></div>
+            <div><small>CPC</small><b>{metaInsights.cpc ?? '—'}</b></div>
+          </div>}
+        </div>
+      </div>
+      <p className="small muted" style={{ marginTop: 14, display: 'flex', gap: 7, alignItems: 'flex-start' }}>
+        <KeyRound size={14} style={{ flex: '0 0 auto', marginTop: 2 }} />
+        <span>Golden rule for every integration: you paste secrets only into Vercel/Supabase dashboards yourself — never into chat, code, or this public GitHub repo.</span>
+      </p>
     </Card>
   </>
 }

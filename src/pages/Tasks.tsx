@@ -1,21 +1,25 @@
 import { useMemo, useState } from 'react'
-import { CalendarClock, KanbanSquare, List, Plus, X } from 'lucide-react'
+import { AlertCircle, CalendarClock, CheckCircle2, KanbanSquare, List, Loader2, Plus, Sparkles, X } from 'lucide-react'
 import { departments, taskStatusLabel, type Employee, type Priority, type Task, type TaskStatus } from '../data/mock'
 import { Avatar, Card, Empty, PageHead, PriorityTag, Progress, SearchBox } from '../components/ui'
+import { runAgentTask, type AgentRunResult } from '../lib/agent'
 
 interface Props {
   tasks: Task[]; employees: Employee[]; setTaskStatus: (id: string, s: TaskStatus) => void
   addTask: (t: Task) => void; toast: (m: string) => void
+  recordAgentRun?: (task: Task, result: AgentRunResult) => void
 }
 const cols: { id: TaskStatus; color: string }[] = [
   { id: 'backlog', color: '#98a2b3' }, { id: 'in-progress', color: '#1d4ed8' },
   { id: 'review', color: '#dc6803' }, { id: 'done', color: '#12b76a' },
 ]
-export default function Tasks({ tasks, employees, setTaskStatus, addTask, toast }: Props) {
+export default function Tasks({ tasks, employees, setTaskStatus, addTask, toast, recordAgentRun }: Props) {
   const [q, setQ] = useState(''); const [dept, setDept] = useState('all'); const [prio, setPrio] = useState('all')
   const [view, setView] = useState<'board' | 'list'>('board')
   const [selected, setSelected] = useState<Task | null>(null)
   const [creating, setCreating] = useState(false)
+  const [running, setRunning] = useState(false)
+  const [runResult, setRunResult] = useState<AgentRunResult | null>(null)
   const [form, setForm] = useState({ title: '', assignee: employees[0]?.name ?? '', priority: 'medium' as Priority, due: 'Tomorrow', brief: '' })
 
   const filtered = useMemo(() => tasks.filter(t =>
@@ -23,6 +27,26 @@ export default function Tasks({ tasks, employees, setTaskStatus, addTask, toast 
     (t.title + t.id + t.assignee + t.tag).toLowerCase().includes(q.toLowerCase())), [tasks, q, dept, prio])
 
   const empOf = (name: string) => employees.find(e => e.name === name)
+  const openTask = (t: Task) => { setSelected(t); setRunResult(null); setRunning(false) }
+  const runWithAgent = async (t: Task) => {
+    const emp = empOf(t.assignee)
+    setRunning(true); setRunResult(null)
+    const result = await runAgentTask({
+      taskTitle: t.title, brief: t.brief, employeeName: t.assignee,
+      role: emp?.role ?? 'AI Employee', dept: t.dept,
+    })
+    setRunning(false); setRunResult(result)
+    recordAgentRun?.(t, result)
+    if (result.ok) {
+      setTaskStatus(t.id, 'review')
+      setSelected(prev => prev && prev.id === t.id ? { ...prev, status: 'review' } : prev)
+      toast(result.needsApproval
+        ? `${t.assignee} finished — approval needed before use`
+        : `${t.assignee} finished — moved to review`)
+    } else {
+      toast('Agent run could not complete')
+    }
+  }
   const change = (t: Task, s: TaskStatus) => {
     setTaskStatus(t.id, s)
     setSelected(prev => prev && prev.id === t.id ? { ...prev, status: s, progress: s === 'done' ? 100 : prev.progress } : prev)
@@ -32,7 +56,7 @@ export default function Tasks({ tasks, employees, setTaskStatus, addTask, toast 
     if (!form.title.trim()) { toast('Give the task a title first'); return }
     const assignee = empOf(form.assignee)
     const t: Task = {
-      id: 'ORB-' + (242 + tasks.length), title: form.title.trim(), dept: assignee?.dept ?? 'Executive Office',
+      id: 'ORB-' + Date.now().toString().slice(-6), title: form.title.trim(), dept: assignee?.dept ?? 'Executive Office',
       assignee: form.assignee, status: 'backlog', priority: form.priority, due: form.due, progress: 0,
       estimate: '—', tag: 'New', brief: form.brief.trim() || 'No brief provided yet.',
     }
@@ -43,7 +67,7 @@ export default function Tasks({ tasks, employees, setTaskStatus, addTask, toast 
   const card = (t: Task) => {
     const e = empOf(t.assignee)
     return <article className="task-card" key={t.id}>
-      <button onClick={() => setSelected(t)} style={{ textAlign: 'left', width: '100%' }} aria-label={`Open ${t.id}`}>
+      <button onClick={() => openTask(t)} style={{ textAlign: 'left', width: '100%' }} aria-label={`Open ${t.id}`}>
         <div className="task-top"><span className="task-id">{t.id} · {t.tag}</span><PriorityTag p={t.priority} /></div>
         <h4>{t.title}</h4>
         <p className="small muted">{t.dept}</p>
@@ -95,7 +119,7 @@ export default function Tasks({ tasks, employees, setTaskStatus, addTask, toast 
         : <Card><div className="table-wrap"><table>
             <thead><tr><th>Task</th><th>Assignee</th><th>Department</th><th>Priority</th><th>Due</th><th>Progress</th><th>Status</th></tr></thead>
             <tbody>{filtered.map(t => { const e = empOf(t.assignee); return <tr key={t.id}>
-              <td><button onClick={() => setSelected(t)} style={{ textAlign: 'left' }}><span className="task-id">{t.id}</span><b style={{ display: 'block' }}>{t.title}</b></button></td>
+              <td><button onClick={() => openTask(t)} style={{ textAlign: 'left' }}><span className="task-id">{t.id}</span><b style={{ display: 'block' }}>{t.title}</b></button></td>
               <td>{e && <span style={{ display: 'inline-flex', gap: 8, alignItems: 'center' }}><Avatar initials={e.initials} color={e.color} size={28} />{t.assignee}</span>}</td>
               <td>{t.dept}</td><td><PriorityTag p={t.priority} /></td><td>{t.due}</td>
               <td style={{ minWidth: 110 }}><Progress value={t.progress} /></td>
@@ -124,6 +148,29 @@ export default function Tasks({ tasks, employees, setTaskStatus, addTask, toast 
         <label className="small" style={{ fontWeight: 650, display: 'block', marginBottom: 7 }} htmlFor="ts">Move to</label>
         <div className="chips">
           {cols.map(c => <button key={c.id} className={`chip ${selected.status === c.id ? 'on' : ''}`} onClick={() => change(selected, c.id)}>{taskStatusLabel[c.id]}</button>)}
+        </div>
+        <div className="agent-run">
+          <p className="small" style={{ fontWeight: 700, marginBottom: 4 }}>Agent harness</p>
+          <p className="small muted" style={{ marginBottom: 12 }}>
+            {selected.assignee} works this task now and returns a plan + deliverable draft.
+            Nothing is spent or sent externally; anything risky is flagged for your approval.
+          </p>
+          <button className="btn primary" onClick={() => runWithAgent(selected)} disabled={running}>
+            {running ? <><Loader2 size={15} className="spin" /> {selected.assignee.split(' ')[0]} is working…</>
+              : <><Sparkles size={15} /> Run with AI employee</>}
+          </button>
+          {runResult && !runResult.ok && <p className="agent-error" role="alert">
+            <AlertCircle size={15} style={{ flex: '0 0 auto', marginTop: 1 }} /><span>{runResult.error}</span></p>}
+          {runResult?.ok && <div className="agent-result">
+            <div className="row-between" style={{ marginBottom: 10, flexWrap: 'wrap' }}>
+              <span className={`pill ${runResult.needsApproval ? 'pill-meeting' : 'pill-working'}`}>
+                {runResult.needsApproval ? <AlertCircle size={13} /> : <CheckCircle2 size={13} />}
+                {runResult.needsApproval ? 'Approval needed' : 'Ready for review'}
+              </span>
+              {runResult.model && <span className="code-chip">{runResult.model}</span>}
+            </div>
+            <pre className="agent-output">{runResult.output}</pre>
+          </div>}
         </div>
       </aside>
     </div>}

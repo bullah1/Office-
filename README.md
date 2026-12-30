@@ -1,4 +1,4 @@
-# ORBIT AI OFFICE — Phase 1 Frontend Foundation
+# ORBIT AI OFFICE — Phase 2 (database, agent harness, integrations)
 
 AI-powered Virtual Company Operating System: a human founder manages multiple AI employees
 across departments, tasks, meetings, reports and API spend.
@@ -17,8 +17,17 @@ npm run preview  # serve the production build
 ```
 api/
   chat.ts             OpenRouter serverless proxy (key stays server-side)
+  agent.ts            Agent harness: one AI employee works one task, returns
+                      plan + deliverable draft + approval flag
+  meta.ts             Meta Ads read-only insights (token stays server-side)
+  _shared.ts          Shared server helpers (same-origin, caps, OpenRouter)
+supabase/
+  schema.sql          Idempotent DB schema + RLS + seed (run in SQL Editor)
 src/
   lib/openrouter.ts   Browser client for /api/chat (never sees the key)
+  lib/agent.ts        Browser client for /api/agent
+  lib/meta.ts         Browser client for /api/meta
+  lib/supabase.ts     Dependency-free Supabase REST client (auth + data)
   data/mock.ts        Typed domain model + structured mock data (single source of truth)
   components/ui.tsx   Design-system primitives: Avatar, pills, Progress, Card, charts (SVG)
   pages/              One component per page — Overview, Office (isometric Virtual Office
@@ -42,6 +51,13 @@ on/off toggle (persisted, respects `prefers-reduced-motion`) sit in the legend.
 State lives in `App` (employees, tasks) and flows down as props, so a status change on the
 board updates the overview counts, sidebar badges and profile drawer instantly. Settings
 persist to `localStorage`. Reports export a real CSV.
+
+**Demo mode vs live mode:** with no env vars set, everything runs on mock data
+exactly as Phase 1. When `VITE_SUPABASE_URL` + `VITE_SUPABASE_ANON_KEY` are set,
+a founder login screen appears; after sign-in, employees/tasks load from
+Supabase and every change (task status, new task, hire, pause/resume, agent
+run) persists, with an activity-log entry. DB failures fall back to demo data
+with an honest toast.
 
 ## OpenRouter connection
 
@@ -71,9 +87,48 @@ Security + cost rules built in:
   and neither the key nor message content is logged.
 - Settings → "OpenRouter connection" shows live status and a test button.
 
-## Phase 1 boundaries
+## Supabase setup (database + founder login)
 
-- Company data is structured mock data; only the Meeting Room chat can call a
-  real provider (OpenRouter), and only when the server key is configured.
+1. Create a project at supabase.com. Note the Project URL and anon/public key
+   (Project Settings → API).
+2. SQL Editor → paste `supabase/schema.sql` → Run. Idempotent; seeds the
+   6 departments, 12 employees and starter tasks. RLS: authenticated founder
+   = full access, anon = none.
+3. Authentication → Providers → Email: **disable public sign-ups**.
+4. Authentication → Users → Add user: create only the founder account.
+5. Vercel → Environment Variables: add `VITE_SUPABASE_URL` and
+   `VITE_SUPABASE_ANON_KEY` (anon key is public-safe only because of RLS;
+   never use the service_role key), then **redeploy**.
+
+## Agent harness
+
+Open any task → **Run with AI employee**. The assignee works the task via
+`api/agent.ts` and returns a plan, a deliverable draft, risks, and an
+approval flag (spend / external send / legal). The task moves to Review;
+with Supabase connected the run (and any pending approval) is recorded.
+The agent never spends money or sends anything externally.
+
+## Meta Ads (read-only)
+
+1. Link your Facebook account in Meta Business; Page + Ad Account in one
+   business, you as Admin.
+2. Business Settings → System Users: create a system user, assign the ad
+   account, generate a token with **ads_read only**.
+3. Vercel server env: `META_ACCESS_TOKEN` + `META_AD_ACCOUNT_ID`
+   (numeric id, no `act_` prefix), then redeploy.
+4. Settings → Integrations shows status and last-7-days insights.
+   Read-only: no ad creation or spending. Future writes need explicit
+   founder approval first.
+
+## Environment variables
+
+See `.env.example` for the full list. Server-only secrets
+(`OPENROUTER_API_KEY`, `META_ACCESS_TOKEN`) must never get a `VITE_` prefix,
+never be committed, and never be pasted in chat. Env changes in Vercel only
+apply after a redeploy.
+
+## Boundaries
+
 - Model tiers ("Orbit Pro" etc.) in API Usage remain illustrative placeholders.
-- Not deployed — awaiting founder approval.
+- n8n/automation connectors are intentionally not included yet.
+- Push/deploy only with founder approval.

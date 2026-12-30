@@ -1,0 +1,230 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  Activity as ActivityIcon, Armchair, BarChart3, Bell, Building2, CheckCircle2, ChevronsLeft, ChevronsRight,
+  Gauge, LayoutDashboard, ListChecks, Menu, Orbit, PlugZap, Search, Settings as SettingsIcon,
+  Users, Video, X,
+} from 'lucide-react'
+import {
+  activity, initialEmployees, initialTasks, money,
+  type Employee, type PageId, type Task, type TaskStatus,
+} from './data/mock'
+import { Avatar, PriorityTag, Progress, StatusPill } from './components/ui'
+import Overview from './pages/Overview'
+import Office from './pages/Office'
+import Employees from './pages/Employees'
+import Departments from './pages/Departments'
+import Tasks from './pages/Tasks'
+import Meeting from './pages/Meeting'
+import ActivityPage from './pages/Activity'
+import Reports from './pages/Reports'
+import ApiUsage from './pages/ApiUsage'
+import Settings from './pages/Settings'
+
+const NAV: { section: string; items: { id: PageId; label: string; icon: typeof Gauge }[] }[] = [
+  { section: 'Company', items: [
+    { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+    { id: 'office', label: 'Virtual Office', icon: Armchair },
+    { id: 'employees', label: 'AI Employees', icon: Users },
+    { id: 'departments', label: 'Departments', icon: Building2 },
+  ] },
+  { section: 'Work', items: [
+    { id: 'tasks', label: 'Task Management', icon: ListChecks },
+    { id: 'meeting', label: 'AI Meeting Room', icon: Video },
+    { id: 'activity', label: 'Agent Activity', icon: ActivityIcon },
+  ] },
+  { section: 'Control', items: [
+    { id: 'reports', label: 'Reports & Analytics', icon: BarChart3 },
+    { id: 'api', label: 'API Usage', icon: PlugZap },
+    { id: 'settings', label: 'Office Settings', icon: SettingsIcon },
+  ] },
+]
+const TITLES: Record<PageId, string> = {
+  overview: 'Overview Dashboard', office: 'Virtual Office', employees: 'AI Employees', departments: 'Departments',
+  tasks: 'Task Management', meeting: 'AI Meeting Room', activity: 'Agent Activity',
+  reports: 'Reports & Analytics', api: 'API Usage', settings: 'Office Settings',
+}
+
+export default function App() {
+  const [page, setPage] = useState<PageId>(() => { const h = window.location.hash.replace('#','') as PageId; return h in TITLES ? h : 'overview' })
+  const [collapsed, setCollapsed] = useState(false)
+  const [mobileOpen, setMobileOpen] = useState(false)
+  const [employees, setEmployees] = useState<Employee[]>(initialEmployees)
+  const [tasks, setTasks] = useState<Task[]>(initialTasks)
+  const [profile, setProfile] = useState<Employee | null>(null)
+  const [toastMsg, setToastMsg] = useState('')
+  const [query, setQuery] = useState('')
+  const [showResults, setShowResults] = useState(false)
+  const [showNotifs, setShowNotifs] = useState(false)
+  const toastTimer = useRef<number>(0)
+
+  const toast = (m: string) => {
+    setToastMsg(m); window.clearTimeout(toastTimer.current)
+    toastTimer.current = window.setTimeout(() => setToastMsg(''), 3200)
+  }
+  const go = (p: PageId) => { setPage(p); window.location.hash = p; setMobileOpen(false); setShowResults(false); window.scrollTo({ top: 0 }) }
+
+  const togglePause = (id: string) => setEmployees(es => es.map(e => e.id === id
+    ? { ...e, status: e.status === 'paused' ? 'idle' : 'paused', load: e.status === 'paused' ? 20 : 0,
+        focus: e.status === 'paused' ? 'Resumed — awaiting assignment' : 'Paused by founder' } : e))
+  const setTaskStatus = (id: string, s: TaskStatus) => setTasks(ts => ts.map(t => t.id === id
+    ? { ...t, status: s, progress: s === 'done' ? 100 : s === 'backlog' ? Math.min(t.progress, 10) : t.progress } : t))
+
+  const reviewCount = tasks.filter(t => t.status === 'review').length
+  const badges: Partial<Record<PageId, { n: number; warn?: boolean }>> = {
+    employees: { n: employees.length }, tasks: { n: reviewCount, warn: reviewCount > 0 }, meeting: { n: 1 },
+  }
+
+  const results = useMemo(() => {
+    const q = query.trim().toLowerCase(); if (!q) return []
+    const emps = employees.filter(e => (e.name + e.role + e.dept).toLowerCase().includes(q))
+      .map(e => ({ kind: 'Employee' as const, emp: e }))
+    const tsks = tasks.filter(t => (t.title + t.id).toLowerCase().includes(q))
+      .map(t => ({ kind: 'Task' as const, task: t }))
+    return [...emps, ...tsks].slice(0, 7)
+  }, [query, employees, tasks])
+
+  useEffect(() => { document.title = `${TITLES[page]} · ORBIT AI OFFICE` }, [page])
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === '/' && !(e.target instanceof HTMLInputElement) && !(e.target instanceof HTMLTextAreaElement)) { e.preventDefault(); document.getElementById('global-search')?.focus() } if (e.key === 'Escape') { setProfile(null); setShowResults(false); setShowNotifs(false); setMobileOpen(false) } }
+    const onHash = () => { const h = window.location.hash.replace('#','') as PageId; if (h in TITLES) setPage(h) }
+    window.addEventListener('keydown', onKey); window.addEventListener('hashchange', onHash)
+    return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('hashchange', onHash) }
+  }, [])
+
+  const profileTasks = profile ? tasks.filter(t => t.assignee === profile.name) : []
+  const liveProfile = profile ? employees.find(e => e.id === profile.id) ?? profile : null
+
+  return <div className="shell">
+    {mobileOpen && <div className="scrim" onClick={() => setMobileOpen(false)} />}
+    <aside className={`sidebar ${collapsed ? 'collapsed' : ''} ${mobileOpen ? 'open' : ''}`} aria-label="Primary">
+      <div className="brand">
+        <span className="brand-mark"><Orbit size={21} /></span>
+        <span className="brand-text"><b>ORBIT</b><small>AI OFFICE</small></span>
+      </div>
+      <nav className="nav">
+        {NAV.map(group => <div key={group.section}>
+          <p className="nav-section">{group.section}</p>
+          {group.items.map(item => <button key={item.id}
+            className={`nav-item ${page === item.id ? 'active' : ''}`} onClick={() => go(item.id)}
+            aria-current={page === item.id ? 'page' : undefined} title={item.label}>
+            <item.icon size={18} /><span className="nav-label">{item.label}</span>
+            {badges[item.id] && <span className={`nav-badge ${badges[item.id]!.warn ? 'warn' : ''}`}>{badges[item.id]!.n}</span>}
+          </button>)}
+        </div>)}
+      </nav>
+      <div className="side-foot">
+        <div className="founder">
+          <Avatar initials="RR" color="#2e6bf0" size={36} />
+          <span className="side-foot-text"><b>Rabibullah Rakib</b><small>Founder · Admin</small></span>
+        </div>
+        <button className="collapse-btn" onClick={() => setCollapsed(!collapsed)} aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}>
+          {collapsed ? <ChevronsRight size={16} /> : <><ChevronsLeft size={16} /> Collapse</>}
+        </button>
+      </div>
+    </aside>
+
+    <div className="main">
+      <header className="topbar">
+        <button className="icon-btn menu-btn" onClick={() => setMobileOpen(true)} aria-label="Open menu"><Menu size={18} /></button>
+        <p className="crumb">ORBIT AI OFFICE <span aria-hidden> / </span><b>{TITLES[page]}</b></p>
+        <div className="global-search">
+          <label className="searchbox"><Search size={16} />
+            <input id="global-search" value={query} placeholder="Search employees and tasks…  ( / )" aria-label="Global search"
+              onChange={e => { setQuery(e.target.value); setShowResults(true) }}
+              onFocus={() => setShowResults(true)}
+              onBlur={() => window.setTimeout(() => setShowResults(false), 180)} />
+            {query && <button type="button" onClick={() => setQuery('')} aria-label="Clear search"><X size={14} /></button>}
+          </label>
+          {showResults && query.trim() && <div className="search-results" role="listbox">
+            {results.length === 0 && <p className="muted small" style={{ padding: '10px 12px' }}>No matches for “{query}”.</p>}
+            {results.map((r, i) => r.kind === 'Employee'
+              ? <button key={i} onClick={() => { setProfile(r.emp); setQuery('') }}>
+                  <Avatar initials={r.emp.initials} color={r.emp.color} size={32} status={r.emp.status} />
+                  <span><b>{r.emp.name}</b><small>{r.emp.role} · {r.emp.dept}</small></span><span className="kind">Employee</span>
+                </button>
+              : <button key={i} onClick={() => { go('tasks'); setQuery('') }}>
+                  <span className="dept-icon" style={{ width: 32, height: 32, borderRadius: 9, background: '#344054' }}><ListChecks size={15} /></span>
+                  <span><b>{r.task.title}</b><small>{r.task.id} · {r.task.assignee}</small></span><span className="kind">Task</span>
+                </button>)}
+          </div>}
+        </div>
+        <div className="rel">
+          <button className="icon-btn" onClick={() => setShowNotifs(!showNotifs)} aria-label="Notifications" aria-expanded={showNotifs}>
+            <Bell size={18} />{reviewCount > 0 && <span className="ping" />}
+          </button>
+          {showNotifs && <div className="notif-pop">
+            <h4>Notifications</h4>
+            <div className="list-row"><div className="grow">
+              <b>{reviewCount} task{reviewCount === 1 ? '' : 's'} awaiting your review</b>
+              <small className="muted" style={{ display: 'block' }}>Approve or request changes from Overview.</small></div>
+              <button className="btn ghost small" onClick={() => { go('overview'); setShowNotifs(false) }}>Review</button></div>
+            {activity.slice(0, 3).map(a => <div className="list-row" key={a.id}>
+              <div className="grow"><p><b>{a.actor}</b> <span className="muted">{a.action}</span> {a.target}</p>
+              <small className="muted">{a.time} · {a.dept}</small></div></div>)}
+          </div>}
+        </div>
+        <span className="topbar-avatar"><Avatar initials="RR" color="#2e6bf0" size={38} /></span>
+      </header>
+
+      <main className="content">
+        {page === 'overview' && <Overview employees={employees} tasks={tasks} go={go} openEmployee={setProfile} setTaskStatus={setTaskStatus} toast={toast} />}
+        {page === 'office' && <Office employees={employees} go={go} openEmployee={setProfile} />}
+        {page === 'employees' && <Employees employees={employees} tasks={tasks} togglePause={togglePause}
+          addEmployee={e => setEmployees(es => [e, ...es])} toast={toast} openEmployee={setProfile} />}
+        {page === 'departments' && <Departments employees={employees} tasks={tasks} go={go} openEmployee={setProfile} />}
+        {page === 'tasks' && <Tasks tasks={tasks} employees={employees} setTaskStatus={setTaskStatus}
+          addTask={t => setTasks(ts => [t, ...ts])} toast={toast} />}
+        {page === 'meeting' && <Meeting employees={employees} toast={toast} />}
+        {page === 'activity' && <ActivityPage employees={employees} toast={toast} />}
+        {page === 'reports' && <Reports employees={employees} tasks={tasks} toast={toast} />}
+        {page === 'api' && <ApiUsage toast={toast} />}
+        {page === 'settings' && <Settings toast={toast} />}
+      </main>
+    </div>
+
+    {liveProfile && <div className="overlay" onClick={() => setProfile(null)}>
+      <aside className="drawer" onClick={e => e.stopPropagation()} role="dialog" aria-modal="true" aria-label={`Profile of ${liveProfile.name}`}>
+        <div className="drawer-head">
+          <div style={{ display: 'flex', gap: 14, alignItems: 'center' }}>
+            <Avatar initials={liveProfile.initials} color={liveProfile.color} size={56} status={liveProfile.status} />
+            <div><h3 style={{ fontSize: 20 }}>{liveProfile.name}</h3>
+              <p className="muted">{liveProfile.role} · {liveProfile.dept}</p></div>
+          </div>
+          <button className="icon-btn" onClick={() => setProfile(null)} aria-label="Close profile"><X size={17} /></button>
+        </div>
+        <StatusPill status={liveProfile.status} />
+        <p className="emp-focus" style={{ marginTop: 16 }}>{liveProfile.focus}</p>
+        <div className="kv">
+          <div><small>Model tier</small><b>{liveProfile.model}</b></div>
+          <div><small>Reports to</small><b>{liveProfile.manager}</b></div>
+          <div><small>Joined</small><b>{liveProfile.joined}</b></div>
+          <div><small>Autonomy</small><b>{liveProfile.autonomy}</b></div>
+          <div><small>Done this week</small><b>{liveProfile.doneWeek} tasks</b></div>
+          <div><small>Cost this week</small><b>{money(liveProfile.costWeek)}</b></div>
+        </div>
+        <div className="row-between small"><span className="muted">Current load</span><b>{liveProfile.load}%</b></div>
+        <div style={{ margin: '7px 0 14px' }}><Progress value={liveProfile.load} color={liveProfile.load > 85 ? '#dc6803' : undefined} /></div>
+        <div className="row-between small"><span className="muted">Quality score</span><b>{liveProfile.quality}%</b></div>
+        <div style={{ margin: '7px 0 20px' }}><Progress value={liveProfile.quality} color="#12b76a" /></div>
+        <p className="small" style={{ fontWeight: 700, marginBottom: 9 }}>Skills</p>
+        <div className="skill-tags">{liveProfile.skills.map(s => <span key={s}>{s}</span>)}</div>
+        <p className="small" style={{ fontWeight: 700, margin: '22px 0 6px' }}>Assigned tasks ({profileTasks.length})</p>
+        {profileTasks.length === 0 && <p className="muted small">No tasks assigned yet.</p>}
+        {profileTasks.map(t => <div className="list-row" key={t.id}>
+          <div className="grow"><span className="task-id">{t.id}</span><b style={{ display: 'block' }}>{t.title}</b>
+            <small className="muted">Due {t.due} · {t.progress}% complete</small></div>
+          <PriorityTag p={t.priority} />
+        </div>)}
+        <div style={{ display: 'flex', gap: 10, marginTop: 24 }}>
+          <button className="btn primary" style={{ flex: 1, justifyContent: 'center' }}
+            onClick={() => { setProfile(null); go('tasks'); toast(`Create a task and assign it to ${liveProfile.name}`) }}>Assign task</button>
+          <button className="btn ghost" style={{ flex: 1, justifyContent: 'center' }}
+            onClick={() => { togglePause(liveProfile.id); toast(liveProfile.status === 'paused' ? `${liveProfile.name} resumed` : `${liveProfile.name} paused`) }}>
+            {liveProfile.status === 'paused' ? 'Resume employee' : 'Pause employee'}</button>
+        </div>
+      </aside>
+    </div>}
+
+    {toastMsg && <div className="toast" role="status"><CheckCircle2 size={17} color="#32d583" />{toastMsg}</div>}
+  </div>
+}

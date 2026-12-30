@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
-import { AlertCircle, Building2, CheckCircle2, Database, KeyRound, Loader2, Megaphone, PlugZap, RotateCcw, Save } from 'lucide-react'
+import { AlertCircle, Building2, CheckCircle2, Database, KeyRound, Loader2, Megaphone, PlugZap, RotateCcw, Save, ShoppingBag } from 'lucide-react'
 import { getOpenRouterStatus, sendOpenRouterChat, type OpenRouterStatus } from '../lib/openrouter'
 import { Card, PageHead } from '../components/ui'
 import { getSession, isSupabaseConfigured } from '../lib/supabase'
 import { fetchMetaInsights, getMetaStatus, type MetaInsights, type MetaState } from '../lib/meta'
+import { fetchShopifySummary, getShopifyStatus, runShopifySeoAudit, type ShopifyAudit, type ShopifyState, type ShopifySummary } from '../lib/shopify'
 
 interface SettingsState {
   office: string; founder: string; timezone: string; currency: string; workStart: string; workEnd: string
@@ -37,6 +38,20 @@ export default function Settings({ toast }: { toast: (m: string) => void }) {
     setMetaBusy(false)
     if (r.ok && r.insights) setMetaInsights(r.insights)
     else setMetaError(r.error ?? 'Meta insights request failed.')
+  }
+  const [shopState, setShopState] = useState<ShopifyState | null>(null)
+  const [shopSummary, setShopSummary] = useState<ShopifySummary | null>(null)
+  const [shopAudit, setShopAudit] = useState<ShopifyAudit | null>(null)
+  const [shopBusy, setShopBusy] = useState(false)
+  const [shopError, setShopError] = useState<string | null>(null)
+  useEffect(() => { let live = true; getShopifyStatus().then(st => { if (live) setShopState(st) }); return () => { live = false } }, [])
+  const runAudit = async () => {
+    setShopBusy(true); setShopError(null)
+    const [sum, audit] = await Promise.all([fetchShopifySummary(), runShopifySeoAudit()])
+    setShopBusy(false)
+    if (sum.ok && sum.summary) setShopSummary(sum.summary)
+    if (audit.ok && audit.audit) { setShopAudit(audit.audit); toast(`SEO audit done — ${audit.audit.audited} products checked`) }
+    else setShopError(audit.error ?? sum.error ?? 'Shopify SEO audit failed.')
   }
   const sbConfigured = isSupabaseConfigured()
   const sbSession = sbConfigured ? getSession() : null
@@ -191,6 +206,45 @@ export default function Settings({ toast }: { toast: (m: string) => void }) {
             <div><small>CTR</small><b>{metaInsights.ctr !== null ? metaInsights.ctr.toFixed(2) + '%' : '—'}</b></div>
             <div><small>CPC</small><b>{metaInsights.cpc ?? '—'}</b></div>
           </div>}
+        </div>
+      </div>
+      <div className="integration-row">
+        <span className="dept-icon" style={{ background: '#027a48' }}><ShoppingBag size={19} /></span>
+        <div className="grow">
+          <div className="row-between" style={{ flexWrap: 'wrap' }}>
+            <b>Shopify — store &amp; product SEO</b>
+            <span className={`pill ${shopState === 'connected' ? 'pill-working' : shopState === 'not-configured' ? 'pill-meeting' : 'pill-idle'}`}>
+              {shopState === null ? <Loader2 size={13} className="spin" /> : shopState === 'connected' ? <CheckCircle2 size={13} /> : <AlertCircle size={13} />}
+              {shopState === null ? 'Checking…' : shopState === 'connected' ? 'Connected (read-first)' : shopState === 'not-configured' ? 'Not connected yet' : 'Local preview — server unavailable'}
+            </span>
+          </div>
+          <p>Read-first: ORBIT audits products (SEO title/meta, description, stock, duplicates) and proposes fixes in batches — nothing is written to the live store without your approval.
+            Setup: Shopify admin → Settings → Apps → Develop apps → create a custom app with scopes <span className="code-chip">read_products</span> <span className="code-chip">read_orders</span> <span className="code-chip">read_inventory</span> (add <span className="code-chip">write_products</span> later for approved SEO fixes), install it, then add
+            <span className="code-chip">SHOPIFY_STORE_DOMAIN</span> and <span className="code-chip">SHOPIFY_ADMIN_TOKEN</span> as Vercel server environment variables yourself and redeploy. Never paste the token in chat or the repo.</p>
+          {shopState === 'connected' && <div style={{ marginTop: 10 }}>
+            <button className="btn ghost small" onClick={runAudit} disabled={shopBusy}>
+              {shopBusy ? <Loader2 size={14} className="spin" /> : <ShoppingBag size={14} />} Run SEO audit
+            </button>
+          </div>}
+          {shopError && <p className="agent-error" role="alert"><AlertCircle size={15} style={{ flex: '0 0 auto', marginTop: 1 }} /><span>{shopError}</span></p>}
+          {shopSummary && <p className="small muted" style={{ marginTop: 10 }}>
+            {shopSummary.shop.name ?? 'Store'}{shopSummary.shop.domain ? ` · ${shopSummary.shop.domain}` : ''}
+            {shopSummary.productsCount !== null ? ` · ${shopSummary.productsCount.toLocaleString()} products` : ''}
+            {shopSummary.ordersCount !== null ? ` · ${shopSummary.ordersCount.toLocaleString()} orders` : ''}
+          </p>}
+          {shopAudit && <>
+            <div className="meta-metrics">
+              <div><small>Audited</small><b>{shopAudit.audited}{shopAudit.truncated ? '+' : ''}</b></div>
+              <div><small>With issues</small><b>{shopAudit.counts.withIssues}</b></div>
+              <div><small>Missing SEO title</small><b>{shopAudit.counts.missingSeoTitle}</b></div>
+              <div><small>Missing meta desc.</small><b>{shopAudit.counts.missingMetaDescription}</b></div>
+              <div><small>Missing/short desc.</small><b>{shopAudit.counts.missingDescription + shopAudit.counts.shortDescription}</b></div>
+              <div><small>Zero stock, active</small><b>{shopAudit.counts.zeroInventoryActive}</b></div>
+              <div><small>Missing image</small><b>{shopAudit.counts.missingImage}</b></div>
+              <div><small>Duplicate titles</small><b>{shopAudit.counts.duplicateTitles}</b></div>
+            </div>
+            <p className="small muted" style={{ marginTop: 8 }}>Read-only audit — no product was changed. Fixes come as an approval batch next.</p>
+          </>}
         </div>
       </div>
       <p className="small muted" style={{ marginTop: 14, display: 'flex', gap: 7, alignItems: 'flex-start' }}>

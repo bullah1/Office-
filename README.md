@@ -20,6 +20,8 @@ api/
   agent.ts            Agent harness: one AI employee works one task, returns
                       plan + deliverable draft + approval flag
   meta.ts             Meta Ads read-only insights (token stays server-side)
+  shopify.ts          Shopify store summary + product SEO audit, read-first
+                      (Admin token stays server-side, no mutations)
   _shared.ts          Shared server helpers (same-origin, caps, OpenRouter)
 supabase/
   schema.sql          Idempotent DB schema + RLS + seed (run in SQL Editor)
@@ -27,6 +29,7 @@ src/
   lib/openrouter.ts   Browser client for /api/chat (never sees the key)
   lib/agent.ts        Browser client for /api/agent
   lib/meta.ts         Browser client for /api/meta
+  lib/shopify.ts      Browser client for /api/shopify
   lib/supabase.ts     Dependency-free Supabase REST client (auth + data)
   data/mock.ts        Typed domain model + structured mock data (single source of truth)
   components/ui.tsx   Design-system primitives: Avatar, pills, Progress, Card, charts (SVG)
@@ -120,10 +123,27 @@ The agent never spends money or sends anything externally.
    Read-only: no ad creation or spending. Future writes need explicit
    founder approval first.
 
+## Shopify (store + product SEO, read-first)
+
+1. Shopify admin → Settings → Apps → Develop apps → create a custom app
+   (e.g. `orbit-office`) with scopes **read_products, read_orders,
+   read_inventory**. Add **write_products** later, only when founder-approved
+   SEO fix batches start.
+2. Install the app, reveal the Admin API access token once.
+3. Vercel server env: `SHOPIFY_STORE_DOMAIN` (e.g.
+   `petcarevet.myshopify.com`) + `SHOPIFY_ADMIN_TOKEN`, then redeploy.
+   Never paste the token in chat or the repo.
+4. Settings → Integrations → Shopify → **Run SEO audit**: shop summary plus
+   counts for missing SEO title/meta description, missing/short description,
+   zero-inventory-but-active, missing image and duplicate titles (up to 250
+   products per run). Read-only: this phase performs no mutations. Fixes are
+   proposed in batches and applied only after explicit founder approval,
+   with before/after counts.
+
 ## Environment variables
 
 See `.env.example` for the full list. Server-only secrets
-(`OPENROUTER_API_KEY`, `META_ACCESS_TOKEN`) must never get a `VITE_` prefix,
+(`OPENROUTER_API_KEY`, `META_ACCESS_TOKEN`, `SHOPIFY_ADMIN_TOKEN`) must never get a `VITE_` prefix,
 never be committed, and never be pasted in chat. Env changes in Vercel only
 apply after a redeploy.
 

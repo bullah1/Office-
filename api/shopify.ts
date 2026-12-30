@@ -346,7 +346,7 @@ const truncateWords = (text: string, max: number): string => {
   if (text.length <= max) return text
   const cut = text.slice(0, max)
   const lastSpace = cut.lastIndexOf(' ')
-  return (lastSpace > max * 0.6 ? cut.slice(0, lastSpace) : cut).trim().replace(/[\s\-|,]+$/, '')
+  return (lastSpace > max * 0.6 ? cut.slice(0, lastSpace) : cut).trim().replace(/[\s\-|,]+$/, '').replace(/\s+(with|for|and|&|the|a|an|of|in|on|to)$/i, '')
 }
 
 const proposeSeoTitle = (title: string): string => {

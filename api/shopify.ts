@@ -18,7 +18,8 @@ import { env, isCrossSite, parseBody, type ApiRequest, type ApiResponse } from '
 export const config = { maxDuration: 60 }
 
 const API_VERSION = '2025-01'
-const MAX_AUDIT = 250
+const MAX_AUDIT = 1000
+const AUDIT_TIME_BUDGET_MS = 50_000
 const PAGE_SIZE = 50
 const SHORT_DESCRIPTION = 120
 
@@ -236,7 +237,9 @@ async function seoAudit(res: ApiResponse, rawLimit: unknown): Promise<void> {
   const products: ProductNode[] = []
   let cursor: string | null = null
   let hasNext = true
+  const auditStartedAt = Date.now()
   while (hasNext && products.length < limit) {
+    if (products.length > 0 && Date.now() - auditStartedAt > AUDIT_TIME_BUDGET_MS) break
     const page = await shopifyGraphql<{
       products?: {
         nodes?: ProductNode[]

@@ -56,7 +56,9 @@ Setup (founder only):
    Variables. For local dev, copy `.env.example` to `.env.local` (gitignored)
    and run a local server such as `vercel dev` — plain `vite` / the static
    preview has no server function, so the UI honestly shows "not configured".
-3. Never paste the key in chat, code or this repo.
+3. Redeploy after saving the variable — Vercel only applies new environment
+   variables to new deployments. Then use Settings → "Test connection".
+4. Never paste the key in chat, code or this repo.
 
 Security + cost rules built in:
 

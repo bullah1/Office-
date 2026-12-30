@@ -5,8 +5,8 @@ import {
   LogOut, Users, Video, X,
 } from 'lucide-react'
 import {
-  activity, initialEmployees, initialTasks, money,
-  type Employee, type PageId, type Task, type TaskStatus,
+  initialEmployees, initialTasks,
+  type ActivityItem, type Employee, type PageId, type Task, type TaskStatus,
 } from './data/mock'
 import { Avatar, PriorityTag, Progress, StatusPill } from './components/ui'
 import Overview from './pages/Overview'
@@ -21,7 +21,7 @@ import ApiUsage from './pages/ApiUsage'
 import Settings from './pages/Settings'
 import Login from './pages/Login'
 import {
-  ensureFreshSession, fetchEmployees, fetchTasks, getSession, insertAgentRun, insertEmployee,
+  ensureFreshSession, fetchActivity, fetchEmployees, fetchTasks, getSession, insertAgentRun, insertEmployee,
   insertTask, isSupabaseConfigured, logActivity, signOut, updateEmployeeStatus, updateTaskStatus,
   type Session,
 } from './lib/supabase'
@@ -56,6 +56,7 @@ export default function App() {
   const [mobileOpen, setMobileOpen] = useState(false)
   const [employees, setEmployees] = useState<Employee[]>(initialEmployees)
   const [tasks, setTasks] = useState<Task[]>(initialTasks)
+  const [activityItems, setActivityItems] = useState<ActivityItem[]>([])
   const [profile, setProfile] = useState<Employee | null>(null)
   const [toastMsg, setToastMsg] = useState('')
   const [query, setQuery] = useState('')
@@ -77,18 +78,27 @@ export default function App() {
     if (!dbReady) return
     work.catch(() => toast(failMsg))
   }
+  // Show the event immediately and persist it to activity_log when live.
+  const recordActivity = (entry: Parameters<typeof logActivity>[0]) => {
+    setActivityItems(items => [{
+      id: 'local-' + Date.now(), actor: entry.actor, action: entry.action, target: entry.target,
+      kind: entry.kind, dept: entry.dept,
+      time: new Date().toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }),
+    }, ...items])
+    persist(logActivity(entry), 'Could not log activity')
+  }
   const togglePause = (id: string) => {
     const emp = employees.find(e => e.id === id)
     setEmployees(es => es.map(e => e.id === id
-      ? { ...e, status: e.status === 'paused' ? 'idle' : 'paused', load: e.status === 'paused' ? 20 : 0,
+      ? { ...e, status: e.status === 'paused' ? 'idle' : 'paused', load: 0,
           focus: e.status === 'paused' ? 'Resumed — awaiting assignment' : 'Paused by founder' } : e))
     if (emp) {
       const paused = emp.status !== 'paused'
-      persist(updateEmployeeStatus(id, paused ? 'paused' : 'idle', paused ? 0 : 20,
+      persist(updateEmployeeStatus(id, paused ? 'paused' : 'idle', 0,
         paused ? 'Paused by founder' : 'Resumed — awaiting assignment'),
         'Could not save employee status to database')
-      persist(logActivity({ actor: 'You', action: paused ? 'paused' : 'resumed', target: emp.name,
-        kind: 'system', dept: emp.dept }), 'Could not log activity')
+      recordActivity({ actor: 'You', action: paused ? 'paused' : 'resumed', target: emp.name,
+        kind: 'system', dept: emp.dept })
     }
   }
   const setTaskStatus = (id: string, s: TaskStatus) => {
@@ -96,18 +106,18 @@ export default function App() {
     const progress = s === 'done' ? 100 : s === 'backlog' ? Math.min(task?.progress ?? 0, 10) : task?.progress
     setTasks(ts => ts.map(t => t.id === id ? { ...t, status: s, progress: progress ?? t.progress } : t))
     persist(updateTaskStatus(id, s, progress), 'Could not save task status to database')
-    if (task) persist(logActivity({ actor: 'You', action: `moved ${id} to`, target: s,
-      kind: 'task', dept: task.dept, taskId: id }), 'Could not log activity')
+    if (task) recordActivity({ actor: 'You', action: `moved ${id} to`, target: s,
+      kind: 'task', dept: task.dept, taskId: id })
   }
   const addTask = (t: Task) => {
     setTasks(ts => [t, ...ts])
-    persist(insertTask(t).then(() => logActivity({ actor: 'You', action: 'created task', target: t.title,
-      kind: 'task', dept: t.dept, taskId: t.id })), 'Could not save new task to database')
+    recordActivity({ actor: 'You', action: 'created task', target: t.title, kind: 'task', dept: t.dept, taskId: t.id })
+    persist(insertTask(t), 'Could not save new task to database')
   }
   const addEmployee = (e: Employee) => {
     setEmployees(es => [e, ...es])
-    persist(insertEmployee(e).then(() => logActivity({ actor: 'You', action: 'hired', target: e.name,
-      kind: 'system', dept: e.dept })), 'Could not save new employee to database')
+    recordActivity({ actor: 'You', action: 'hired', target: e.name, kind: 'system', dept: e.dept })
+    persist(insertEmployee(e), 'Could not save new employee to database')
   }
   const recordAgentRun = (task: Task, result: { ok: boolean; output?: string; needsApproval?: boolean;
     approvalReason?: string; model?: string; usage?: Record<string, number>; error?: string }) => {
@@ -116,13 +126,13 @@ export default function App() {
       status: result.ok ? 'succeeded' : 'failed', model: result.model ?? '',
       output: result.output ?? '', needsApproval: result.needsApproval ?? false,
       approvalReason: result.approvalReason ?? '', usage: result.usage, error: result.error,
-    }).then(() => logActivity({ actor: task.assignee, action: result.ok ? 'completed agent run on' : 'agent run failed on',
-      target: task.title, kind: 'task', dept: task.dept, taskId: task.id })),
-      'Could not save agent run to database')
+    }), 'Could not save agent run to database')
+    recordActivity({ actor: task.assignee, action: result.ok ? 'completed agent run on' : 'agent run failed on',
+      target: task.title, kind: 'task', dept: task.dept, taskId: task.id })
   }
 
   // Load real data when Supabase is configured and the founder is signed in.
-  // Any failure falls back to Phase 1 mock data with an honest toast.
+  // An empty database means an empty office — never fall back to demo rows.
   useEffect(() => {
     if (!dbConfigured) return
     let live = true
@@ -133,32 +143,48 @@ export default function App() {
   useEffect(() => {
     if (!dbReady) { setDbLive(false); return }
     let live = true
-    Promise.all([fetchEmployees(), fetchTasks()])
-      .then(([emps, tsks]) => {
+    Promise.all([fetchEmployees(), fetchTasks(), fetchActivity().catch(() => [] as ActivityItem[])])
+      .then(([emps, tsks, acts]) => {
         if (!live) return
         if (emps.length) setEmployees(emps)
-        if (tsks.length) setTasks(tsks)
+        setTasks(tsks)
+        setActivityItems(acts)
         setDbLive(true)
         toast('Connected to Supabase — live company data loaded')
       })
-      .catch(() => { if (live) toast('Database load failed — showing demo data') })
+      .catch(() => { if (live) toast('Database load failed — check Supabase and sign-in') })
     return () => { live = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dbReady])
 
+  // Honest display stats: derived from real tasks only. Seeded load/quality/
+  // cost/focus numbers are never shown; cost/quality have no source yet.
+  const displayEmployees = useMemo<Employee[]>(() => employees.map(e => {
+    const mine = tasks.filter(t => t.assignee === e.name)
+    const open = mine.filter(t => t.status !== 'done')
+    const current = open.find(t => t.status === 'in-progress') ?? open[0]
+    return {
+      ...e,
+      status: e.status === 'paused' ? 'paused' : open.some(t => t.status === 'in-progress') ? 'working' : 'idle',
+      load: Math.min(100, open.length * 25),
+      quality: 0, costWeek: 0,
+      doneWeek: mine.filter(t => t.status === 'done').length,
+      focus: e.status === 'paused' ? 'Paused by founder' : current ? current.title : 'Awaiting assignment',
+    }
+  }), [employees, tasks])
   const reviewCount = tasks.filter(t => t.status === 'review').length
   const badges: Partial<Record<PageId, { n: number; warn?: boolean }>> = {
-    employees: { n: employees.length }, tasks: { n: reviewCount, warn: reviewCount > 0 }, meeting: { n: 1 },
+    employees: { n: employees.length }, tasks: { n: reviewCount, warn: reviewCount > 0 },
   }
 
   const results = useMemo(() => {
     const q = query.trim().toLowerCase(); if (!q) return []
-    const emps = employees.filter(e => (e.name + e.role + e.dept).toLowerCase().includes(q))
+    const emps = displayEmployees.filter(e => (e.name + e.role + e.dept).toLowerCase().includes(q))
       .map(e => ({ kind: 'Employee' as const, emp: e }))
     const tsks = tasks.filter(t => (t.title + t.id).toLowerCase().includes(q))
       .map(t => ({ kind: 'Task' as const, task: t }))
     return [...emps, ...tsks].slice(0, 7)
-  }, [query, employees, tasks])
+  }, [query, displayEmployees, tasks])
 
   useEffect(() => { document.title = `${TITLES[page]} · ORBIT AI OFFICE` }, [page])
   useEffect(() => {
@@ -169,7 +195,7 @@ export default function App() {
   }, [])
 
   const profileTasks = profile ? tasks.filter(t => t.assignee === profile.name) : []
-  const liveProfile = profile ? employees.find(e => e.id === profile.id) ?? profile : null
+  const liveProfile = profile ? displayEmployees.find(e => e.id === profile.id) ?? profile : null
 
   if (dbConfigured && !session) {
     return <>
@@ -245,7 +271,7 @@ export default function App() {
               <b>{reviewCount} task{reviewCount === 1 ? '' : 's'} awaiting your review</b>
               <small className="muted" style={{ display: 'block' }}>Approve or request changes from Overview.</small></div>
               <button className="btn ghost small" onClick={() => { go('overview'); setShowNotifs(false) }}>Review</button></div>
-            {activity.slice(0, 3).map(a => <div className="list-row" key={a.id}>
+            {activityItems.slice(0, 3).map(a => <div className="list-row" key={a.id}>
               <div className="grow"><p><b>{a.actor}</b> <span className="muted">{a.action}</span> {a.target}</p>
               <small className="muted">{a.time} · {a.dept}</small></div></div>)}
           </div>}
@@ -255,16 +281,16 @@ export default function App() {
 
       <main className="content">
         {dbConfigured && !dbLive && <div className="db-banner" role="status">Database configured — loading live data… if this stays, check Supabase schema and sign-in.</div>}
-        {page === 'overview' && <Overview employees={employees} tasks={tasks} go={go} openEmployee={setProfile} setTaskStatus={setTaskStatus} toast={toast} />}
-        {page === 'office' && <Office employees={employees} go={go} openEmployee={setProfile} />}
-        {page === 'employees' && <Employees employees={employees} tasks={tasks} togglePause={togglePause}
+        {page === 'overview' && <Overview employees={displayEmployees} tasks={tasks} activityItems={activityItems} go={go} openEmployee={setProfile} setTaskStatus={setTaskStatus} toast={toast} />}
+        {page === 'office' && <Office employees={displayEmployees} go={go} openEmployee={setProfile} />}
+        {page === 'employees' && <Employees employees={displayEmployees} tasks={tasks} togglePause={togglePause}
           addEmployee={addEmployee} toast={toast} openEmployee={setProfile} />}
-        {page === 'departments' && <Departments employees={employees} tasks={tasks} go={go} openEmployee={setProfile} />}
-        {page === 'tasks' && <Tasks tasks={tasks} employees={employees} setTaskStatus={setTaskStatus}
+        {page === 'departments' && <Departments employees={displayEmployees} tasks={tasks} go={go} openEmployee={setProfile} />}
+        {page === 'tasks' && <Tasks tasks={tasks} employees={displayEmployees} setTaskStatus={setTaskStatus}
           addTask={addTask} toast={toast} recordAgentRun={recordAgentRun} />}
-        {page === 'meeting' && <Meeting employees={employees} toast={toast} />}
-        {page === 'activity' && <ActivityPage employees={employees} toast={toast} />}
-        {page === 'reports' && <Reports employees={employees} tasks={tasks} toast={toast} />}
+        {page === 'meeting' && <Meeting employees={displayEmployees} toast={toast} />}
+        {page === 'activity' && <ActivityPage employees={displayEmployees} activityItems={activityItems} toast={toast} />}
+        {page === 'reports' && <Reports employees={displayEmployees} tasks={tasks} toast={toast} />}
         {page === 'api' && <ApiUsage toast={toast} />}
         {page === 'settings' && <Settings toast={toast} />}
       </main>
@@ -287,13 +313,13 @@ export default function App() {
           <div><small>Reports to</small><b>{liveProfile.manager}</b></div>
           <div><small>Joined</small><b>{liveProfile.joined}</b></div>
           <div><small>Autonomy</small><b>{liveProfile.autonomy}</b></div>
-          <div><small>Done this week</small><b>{liveProfile.doneWeek} tasks</b></div>
-          <div><small>Cost this week</small><b>{money(liveProfile.costWeek)}</b></div>
+          <div><small>Tasks done</small><b>{liveProfile.doneWeek} tasks</b></div>
+          <div><small>Cost recorded</small><b>$0 — not tracked yet</b></div>
         </div>
         <div className="row-between small"><span className="muted">Current load</span><b>{liveProfile.load}%</b></div>
         <div style={{ margin: '7px 0 14px' }}><Progress value={liveProfile.load} color={liveProfile.load > 85 ? '#dc6803' : undefined} /></div>
-        <div className="row-between small"><span className="muted">Quality score</span><b>{liveProfile.quality}%</b></div>
-        <div style={{ margin: '7px 0 20px' }}><Progress value={liveProfile.quality} color="#12b76a" /></div>
+        <div className="row-between small"><span className="muted">Quality score</span><b>— no reviews yet</b></div>
+        <div style={{ margin: '7px 0 20px' }}><Progress value={0} color="#12b76a" /></div>
         <p className="small" style={{ fontWeight: 700, marginBottom: 9 }}>Skills</p>
         <div className="skill-tags">{liveProfile.skills.map(s => <span key={s}>{s}</span>)}</div>
         <p className="small" style={{ fontWeight: 700, margin: '22px 0 6px' }}>Assigned tasks ({profileTasks.length})</p>

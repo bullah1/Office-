@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { ArrowUpRight, Building2, ChevronDown, Code2, Crown, Megaphone, Microscope, Settings2, TrendingUp } from 'lucide-react'
-import { departments, money, type Employee, type PageId, type Task } from '../data/mock'
+import { departments, type Employee, type PageId, type Task } from '../data/mock'
 import { Avatar, Card, PageHead, Progress, StatusPill } from '../components/ui'
 
 const icons: Record<string, typeof Crown> = { exec: Crown, eng: Code2, mkt: Megaphone, sales: TrendingUp, ops: Settings2, research: Microscope }
@@ -10,7 +10,7 @@ interface Props { employees: Employee[]; tasks: Task[]; go: (p: PageId) => void;
 export default function Departments({ employees, tasks, go, openEmployee }: Props) {
   const [open, setOpen] = useState<string | null>('eng')
   return <>
-    <PageHead eyebrow="Organisation" title="Departments" sub="Six departments, each with a lead, a monthly budget and one goal that matters this quarter." />
+    <PageHead eyebrow="Organisation" title="Departments" sub="Six departments, each with a lead. Budgets and goals are not set yet — they start when real work and connectors arrive." />
     <div className="grid cols-3">
       {departments.map(d => {
         const team = employees.filter(e => e.dept === d.name)
@@ -25,13 +25,13 @@ export default function Departments({ employees, tasks, go, openEmployee }: Prop
           <p className="muted" style={{ minHeight: 44 }}>{d.mission}</p>
           <div className="dept-stats">
             <div><small>Open tasks</small><b>{openTasks}</b></div>
-            <div><small>{d.kpi}</small><b>{d.kpiValue}</b></div>
-            <div><small>Budget left</small><b>{money(d.budget - d.spent)}</b></div>
+            <div><small>Done tasks</small><b>{tasks.filter(t => t.dept === d.name && t.status === 'done').length}</b></div>
+            <div><small>Budget</small><b>Not set</b></div>
           </div>
-          <div className="row-between small"><span className="muted">Monthly budget</span><b>{money(d.spent)} / {money(d.budget)}</b></div>
-          <div style={{ margin: '7px 0 14px' }}><Progress value={d.spent / d.budget * 100} color={d.color} /></div>
-          <div className="row-between small"><span className="muted">{d.goal}</span><b>{d.goalPct}%</b></div>
-          <div style={{ margin: '7px 0 16px' }}><Progress value={d.goalPct} color="#12b76a" /></div>
+          <div className="row-between small"><span className="muted">Monthly budget</span><b>$0 / not set</b></div>
+          <div style={{ margin: '7px 0 14px' }}><Progress value={0} color={d.color} /></div>
+          <div className="row-between small"><span className="muted">Goal</span><b>Not set yet</b></div>
+          <div style={{ margin: '7px 0 16px' }}><Progress value={0} color="#12b76a" /></div>
           <div className="row-between">
             <span className="avatar-stack">{team.slice(0, 5).map(e => <Avatar key={e.id} initials={e.initials} color={e.color} size={30} />)}</span>
             <button className="link-btn" onClick={() => setOpen(expanded ? null : d.id)} aria-expanded={expanded}>
@@ -53,8 +53,8 @@ export default function Departments({ employees, tasks, go, openEmployee }: Prop
     <Card title="How departments work" sub="Every department runs on the same operating rules" className="mt">
       <div className="grid cols-3">
         {[['One lead, clear ownership', 'The department lead assigns work, reviews output and escalates only decisions above their approval limit.'],
-          ['Budget with a hard ceiling', 'Spend is tracked against the monthly budget in real time. At 90%, the founder is alerted before anything pauses.'],
-          ['One quarterly goal', 'Each department carries a single measurable goal. Progress shows on this page and in the Monday founder digest.']]
+          ['Budget with a hard ceiling', 'Once budgets are set, spend is tracked against them and the founder is alerted before anything pauses. No budget is set yet.'],
+          ['One quarterly goal', 'Each department will carry a single measurable goal once real work starts. None is set yet.']]
           .map(([t, s]) => <div key={t}><b>{t}</b><p className="muted" style={{ marginTop: 5 }}>{s}</p></div>)}
       </div>
     </Card>

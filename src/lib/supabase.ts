@@ -6,7 +6,7 @@
 // When the env vars are absent, isSupabaseConfigured() is false and the app
 // runs in Phase 1 demo mode with mock data — nothing here is called.
 
-import type { Employee, EmpStatus, Priority, Task, TaskStatus } from '../data/mock'
+import type { ActivityItem, Employee, EmpStatus, Priority, Task, TaskStatus } from '../data/mock'
 
 const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL ?? '').replace(/\/+$/, '')
 const ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY ?? ''
@@ -260,6 +260,29 @@ export async function logActivity(entry: ActivityEntry): Promise<void> {
       actor: entry.actor, action: entry.action, target: entry.target,
       kind: entry.kind, dept_name: entry.dept, task_id: entry.taskId ?? null,
     }),
+  })
+}
+
+const ACTIVITY_KINDS: ActivityItem['kind'][] = ['task', 'meeting', 'approval', 'system', 'report']
+interface ActivityRow {
+  id: unknown; actor: unknown; action: unknown; target: unknown
+  kind: unknown; dept_name: unknown; created_at: unknown
+}
+/** Real audit trail from activity_log, newest first. Empty until work happens. */
+export async function fetchActivity(limit = 100): Promise<ActivityItem[]> {
+  const rows = await rest<ActivityRow[]>(
+    `activity_log?select=id,actor,action,target,kind,dept_name,created_at&order=created_at.desc&limit=${limit}`)
+  return rows.map(r => {
+    const when = typeof r.created_at === 'string' ? new Date(r.created_at) : null
+    const time = when && !Number.isNaN(when.getTime())
+      ? when.toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
+      : ''
+    return {
+      id: String(r.id ?? ''), time,
+      actor: str(r.actor, 'System'), action: str(r.action), target: str(r.target),
+      kind: ACTIVITY_KINDS.includes(r.kind as ActivityItem['kind']) ? (r.kind as ActivityItem['kind']) : 'system',
+      dept: str(r.dept_name),
+    }
   })
 }
 

@@ -1,39 +1,53 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { KeyRound, ShieldCheck } from 'lucide-react'
-import { money, usageSeries } from '../data/mock'
+import { money } from '../data/mock'
 import { AreaChart, Card, PageHead, Progress } from '../components/ui'
+import { getOpenRouterStatus } from '../lib/openrouter'
 
 const models = [
-  { name: 'Orbit Pro', use: 'Strategy, writing, analysis', requests: 18420, tokens: '21.4M', cost: 842, share: 58 },
-  { name: 'Orbit Code', use: 'Engineering and data work', requests: 9260, tokens: '8.9M', cost: 391, share: 27 },
-  { name: 'Orbit Core', use: 'Support, ops, routine tasks', requests: 24110, tokens: '6.2M', cost: 148, share: 10 },
-  { name: 'Orbit Vision', use: 'Design and image review', requests: 1180, tokens: '0.7M', cost: 71, share: 5 },
+  { name: 'Orbit Pro', use: 'Strategy, writing, analysis' },
+  { name: 'Orbit Code', use: 'Engineering and data work' },
+  { name: 'Orbit Core', use: 'Support, ops, routine tasks' },
+  { name: 'Orbit Vision', use: 'Design and image review' },
 ]
 export default function ApiUsage({ toast }: { toast: (m: string) => void }) {
   const [alertAt, setAlertAt] = useState(80)
+  const [aiLive, setAiLive] = useState<boolean | null>(null)
+  const [aiModel, setAiModel] = useState<string | undefined>(undefined)
+  useEffect(() => {
+    let live = true
+    getOpenRouterStatus().then(st => { if (live) { setAiLive(st.state === 'connected'); setAiModel(st.model) } })
+    return () => { live = false }
+  }, [])
   const [providers, setProviders] = useState([
-    { id: 'primary', name: 'Primary model provider', detail: 'All Orbit tiers · mock connection', on: true },
-    { id: 'fallback', name: 'Fallback provider', detail: 'Activates if primary is unavailable', on: true },
-    { id: 'image', name: 'Image generation', detail: 'Marketing and design assets', on: false },
+    { id: 'openrouter', name: 'OpenRouter', detail: 'Checking connection…', on: true },
+    { id: 'fallback', name: 'Fallback provider', detail: 'Not connected yet', on: false },
+    { id: 'image', name: 'Image generation', detail: 'Not connected yet', on: false },
   ])
-  const monthCost = models.reduce((s, m) => s + m.cost, 0)
+  // No usage is recorded yet: every figure below is an honest zero.
+  const monthCost = 0
   const cap = 2000
-  const pct = Math.round(monthCost / cap * 100)
+  const pct = 0
+  const zeroWeek = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(day => ({ day, cost: 0 }))
 
   return <>
-    <PageHead eyebrow="Infrastructure" title="API Usage" sub="What your AI workforce costs to run. Phase 1 shows structured mock usage — no live provider is connected and no real keys exist here." />
+    <PageHead eyebrow="Infrastructure" title="API Usage"
+      sub={aiLive
+        ? `OpenRouter is connected${aiModel ? ` (${aiModel})` : ''} on the free model. Usage recording is not switched on yet, so spend below reads $0 until agent runs start logging usage.`
+        : 'OpenRouter connection not confirmed yet. No usage is recorded, so every figure below reads zero.'} />
     <div className="grid kpis">
       {[['Spend this month', money(monthCost), `of ${money(cap)} cap · ${pct}%`],
-        ['Requests', models.reduce((s, m) => s + m.requests, 0).toLocaleString(), 'across all model tiers'],
-        ['Tokens processed', '37.2M', 'input + output combined'],
-        ['Cost per task', '$4.10', 'down 9% vs last month']]
+        ['Requests recorded', '0', 'usage recording not on yet'],
+        ['Tokens processed', '0', 'input + output combined'],
+        ['Cost per task', '$0', 'free model · nothing recorded']]
         .map(([l, v, s]) => <div className="card kpi" key={l}>
           <div className="kpi-top">{l}</div><div className="kpi-num">{v}</div><p className="kpi-delta">{s}</p></div>)}
     </div>
 
     <div className="grid cols-2">
       <Card title="Daily cost" sub="Last 7 days, all providers">
-        <AreaChart data={usageSeries} field="cost" format={n => '$' + n} />
+        <AreaChart data={zeroWeek} field="cost" format={n => '$' + n} />
+        <p className="small muted" style={{ marginTop: 10 }}>No usage recorded yet.</p>
       </Card>
       <Card title="Budget guardrail" sub="You are alerted before spend reaches the cap">
         <div className="row-between"><span className="muted">Monthly cap</span><b>{money(cap)}</b></div>
@@ -50,20 +64,22 @@ export default function ApiUsage({ toast }: { toast: (m: string) => void }) {
     </div>
 
     <div className="grid cols-2 mt">
-      <Card title="Usage by model tier" sub="Where the money goes">
+      <Card title="Usage by model tier" sub="Where the money goes — nothing recorded yet">
         <div className="table-wrap"><table>
           <thead><tr><th>Model</th><th>Requests</th><th>Tokens</th><th>Share</th><th>Cost</th></tr></thead>
           <tbody>{models.map(m => <tr key={m.name}>
             <td><b>{m.name}</b><small className="muted" style={{ display: 'block' }}>{m.use}</small></td>
-            <td>{m.requests.toLocaleString()}</td><td>{m.tokens}</td>
-            <td style={{ minWidth: 100 }}><Progress value={m.share} /><small className="muted">{m.share}%</small></td>
-            <td><b>{money(m.cost)}</b></td>
+            <td>0</td><td>0</td>
+            <td style={{ minWidth: 100 }}><Progress value={0} /><small className="muted">0%</small></td>
+            <td><b>$0</b></td>
           </tr>)}</tbody></table></div>
       </Card>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-        <Card title="Providers" sub="Mock connections for Phase 1">
+        <Card title="Providers" sub="Connection status">
           {providers.map(p => <div className="switch-row" key={p.id}>
-            <div><b>{p.name}</b><p>{p.detail}</p></div>
+            <div><b>{p.name}</b><p>{p.id === 'openrouter'
+              ? (aiLive === null ? 'Checking connection…' : aiLive ? `Connected · ${aiModel ?? 'free model'}` : 'Not configured on the server yet')
+              : p.detail}</p></div>
             <button className={`switch ${p.on ? 'on' : ''}`} role="switch" aria-checked={p.on} aria-label={p.name}
               onClick={() => { setProviders(ps => ps.map(x => x.id === p.id ? { ...x, on: !x.on } : x)); toast(`${p.name} ${p.on ? 'disabled' : 'enabled'}`) }} />
           </div>)}
@@ -71,10 +87,10 @@ export default function ApiUsage({ toast }: { toast: (m: string) => void }) {
         <Card>
           <div style={{ display: 'flex', gap: 13 }}>
             <span className="dept-icon" style={{ background: '#067647' }}><ShieldCheck size={20} /></span>
-            <div><b>No real credentials in Phase 1</b>
-              <p className="muted" style={{ marginTop: 4 }}>When live providers are connected in Phase 2, keys will live in a secure vault — never in the frontend, never in this UI.</p>
+            <div><b>Keys live on the server only</b>
+              <p className="muted" style={{ marginTop: 4 }}>The OpenRouter key sits in server environment variables — never in the frontend, never in this UI, never in the repo.</p>
               <p className="small muted" style={{ marginTop: 10, display: 'flex', gap: 6, alignItems: 'center' }}>
-                <KeyRound size={14} /> Example masked key: <code>sk-orbit-••••••••4f2a</code></p>
+                <KeyRound size={14} /> Key status is checked live; its value is never shown.</p>
             </div>
           </div>
         </Card>

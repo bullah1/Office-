@@ -46,7 +46,7 @@ export function Empty({ title, sub, action }: { title: string; sub: string; acti
 
 /* ---- charts (hand-rolled SVG, no chart dependency) ---- */
 export function BarChart({ data, a, b, aLabel, bLabel }: { data: { day: string;[k: string]: string | number }[]; a: string; b: string; aLabel: string; bLabel: string }) {
-  const max = Math.max(...data.flatMap(d => [Number(d[a]), Number(d[b])])) * 1.15
+  const max = Math.max(1, ...data.flatMap(d => [Number(d[a]), Number(d[b])])) * 1.15
   const W = 560, H = 210, base = 178, bw = 22
   const step = W / data.length
   return <div>
@@ -68,7 +68,7 @@ export function BarChart({ data, a, b, aLabel, bLabel }: { data: { day: string;[
 
 export function AreaChart({ data, field, format }: { data: { day: string;[k: string]: string | number }[]; field: string; format: (n: number) => string }) {
   const vals = data.map(d => Number(d[field]))
-  const max = Math.max(...vals) * 1.2, min = Math.min(...vals) * 0.6
+  const max = Math.max(1, ...vals) * 1.2, min = Math.min(0, ...vals) * 0.6
   const W = 560, H = 210, base = 178, top = 18
   const x = (i: number) => 34 + (i * (W - 68)) / (data.length - 1)
   const y = (v: number) => base - ((v - min) / (max - min)) * (base - top)

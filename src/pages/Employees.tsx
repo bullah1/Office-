@@ -23,7 +23,7 @@ export default function Employees({ employees, togglePause, addEmployee, toast, 
     const initials = form.name.trim().split(/\s+/).map(w => w[0]).slice(0, 2).join('').toUpperCase()
     addEmployee({
       id: 'emp-' + Date.now(), name: form.name.trim(), role: form.role.trim(), dept: form.dept, status: 'idle',
-      model: form.model, initials, color: '#1d4ed8', load: 0, quality: 100, doneWeek: 0, costWeek: 0,
+      model: form.model, initials, color: '#1d4ed8', load: 0, quality: 0, doneWeek: 0, costWeek: 0,
       focus: 'Just hired — awaiting first assignment', skills: ['Onboarding'], autonomy: 'Founder approval for all actions',
       joined: 'Today', manager: 'Aria Vale',
     })
@@ -66,9 +66,9 @@ export default function Employees({ employees, togglePause, addEmployee, toast, 
                 </div>
                 <p className="emp-focus">{e.focus}</p>
                 <div className="emp-meta">
-                  <div><small>Done / wk</small><b>{e.doneWeek}</b></div>
-                  <div><small>Quality</small><b>{e.quality}%</b></div>
-                  <div><small>Cost / wk</small><b>{money(e.costWeek)}</b></div>
+                  <div><small>Tasks done</small><b>{e.doneWeek}</b></div>
+                  <div><small>Quality</small><b>—</b></div>
+                  <div><small>Cost recorded</small><b>{money(e.costWeek)}</b></div>
                 </div>
               </button>
               <div className="load-row">
@@ -80,13 +80,13 @@ export default function Employees({ employees, togglePause, addEmployee, toast, 
             </article>))}
           </div>
         : <Card><div className="table-wrap"><table>
-            <thead><tr><th>Employee</th><th>Department</th><th>Status</th><th>Load</th><th>Done / wk</th><th>Quality</th><th>Cost / wk</th><th /></tr></thead>
+            <thead><tr><th>Employee</th><th>Department</th><th>Status</th><th>Load</th><th>Tasks done</th><th>Quality</th><th>Cost recorded</th><th /></tr></thead>
             <tbody>{filtered.map(e => <tr key={e.id}>
               <td><button onClick={() => openEmployee(e)} style={{ display: 'flex', gap: 10, alignItems: 'center', textAlign: 'left' }}>
                 <Avatar initials={e.initials} color={e.color} size={34} status={e.status} /><span><b>{e.name}</b><small className="muted" style={{ display: 'block' }}>{e.role}</small></span></button></td>
               <td>{e.dept}</td><td><StatusPill status={e.status} /></td>
               <td style={{ minWidth: 110 }}><Progress value={e.load} /></td>
-              <td>{e.doneWeek}</td><td>{e.quality}%</td><td>{money(e.costWeek)}</td>
+              <td>{e.doneWeek}</td><td>—</td><td>{money(e.costWeek)}</td>
               <td><button className="btn ghost small" onClick={() => { togglePause(e.id); toast(e.status === 'paused' ? `${e.name} resumed` : `${e.name} paused`) }}>
                 {e.status === 'paused' ? 'Resume' : 'Pause'}</button></td>
             </tr>)}</tbody></table></div></Card>}
@@ -94,7 +94,7 @@ export default function Employees({ employees, togglePause, addEmployee, toast, 
     {hire && <div className="overlay center" onClick={() => setHire(false)}>
       <div className="modal" onClick={ev => ev.stopPropagation()} role="dialog" aria-modal="true" aria-label="Hire AI employee">
         <div className="drawer-head"><div><h3 style={{ fontSize: 19 }}>Hire an AI employee</h3>
-          <p className="muted small">They join immediately with founder-approval permissions. Phase 1 mock — no model is provisioned.</p></div>
+          <p className="muted small">They join immediately with founder-approval permissions and wait for their first assignment.</p></div>
           <button className="icon-btn" onClick={() => setHire(false)} aria-label="Close"><X size={17} /></button></div>
         <div className="form-grid">
           <div className="field"><label htmlFor="hn">Name</label><input id="hn" className="input" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} placeholder="e.g. Jordan Lee" /></div>

@@ -21,7 +21,8 @@ api/
                       plan + deliverable draft + approval flag
   meta.ts             Meta Ads read-only insights (token stays server-side)
   shopify.ts          Shopify store summary + product SEO audit, read-first
-                      (Admin token stays server-side, no mutations)
+                      (Dev Dashboard client credentials exchanged server-side
+                      for a short-lived token; no mutations)
   _shared.ts          Shared server helpers (same-origin, caps, OpenRouter)
 supabase/
   schema.sql          Idempotent DB schema + RLS + seed (run in SQL Editor)
@@ -125,14 +126,18 @@ The agent never spends money or sends anything externally.
 
 ## Shopify (store + product SEO, read-first)
 
-1. Shopify admin → Settings → Apps → Develop apps → create a custom app
-   (e.g. `orbit-office`) with scopes **read_products, read_orders,
-   read_inventory**. Add **write_products** later, only when founder-approved
-   SEO fix batches start.
-2. Install the app, reveal the Admin API access token once.
-3. Vercel server env: `SHOPIFY_STORE_DOMAIN` (e.g.
-   `petcarevet.myshopify.com`) + `SHOPIFY_ADMIN_TOKEN`, then redeploy.
-   Never paste the token in chat or the repo.
+1. Create the app in the Shopify **Dev Dashboard** (e.g. `orbit-office`)
+   with scopes **read_products, write_products, read_orders, read_inventory,
+   read_locations**, and install it on the store. Dev Dashboard apps have no
+   static `shpat_` token.
+2. Vercel server env: `SHOPIFY_STORE_DOMAIN` (e.g.
+   `your-store.myshopify.com`) + `SHOPIFY_CLIENT_ID` +
+   `SHOPIFY_CLIENT_SECRET`, then redeploy. The server exchanges the client
+   credentials (`grant_type=client_credentials`) for a short-lived access
+   token and caches it in memory until near expiry; secrets/tokens are never
+   returned to the browser or logged. Never paste them in chat or the repo.
+   (`SHOPIFY_ADMIN_TOKEN` remains an optional legacy fallback for old
+   custom-app static tokens.)
 4. Settings → Integrations → Shopify → **Run SEO audit**: shop summary plus
    counts for missing SEO title/meta description, missing/short description,
    zero-inventory-but-active, missing image and duplicate titles (up to 250
@@ -143,7 +148,7 @@ The agent never spends money or sends anything externally.
 ## Environment variables
 
 See `.env.example` for the full list. Server-only secrets
-(`OPENROUTER_API_KEY`, `META_ACCESS_TOKEN`, `SHOPIFY_ADMIN_TOKEN`) must never get a `VITE_` prefix,
+(`OPENROUTER_API_KEY`, `META_ACCESS_TOKEN`, `SHOPIFY_CLIENT_SECRET`, `SHOPIFY_ADMIN_TOKEN`) must never get a `VITE_` prefix,
 never be committed, and never be pasted in chat. Env changes in Vercel only
 apply after a redeploy.
 

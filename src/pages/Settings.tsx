@@ -219,8 +219,8 @@ export default function Settings({ toast }: { toast: (m: string) => void }) {
             </span>
           </div>
           <p>Read-first: ORBIT audits products (SEO title/meta, description, stock, duplicates) and proposes fixes in batches — nothing is written to the live store without your approval.
-            Setup: Shopify admin → Settings → Apps → Develop apps → create a custom app with scopes <span className="code-chip">read_products</span> <span className="code-chip">read_orders</span> <span className="code-chip">read_inventory</span> (add <span className="code-chip">write_products</span> later for approved SEO fixes), install it, then add
-            <span className="code-chip">SHOPIFY_STORE_DOMAIN</span> and <span className="code-chip">SHOPIFY_ADMIN_TOKEN</span> as Vercel server environment variables yourself and redeploy. Never paste the token in chat or the repo.</p>
+            Setup: install the Dev Dashboard app on the store with scopes <span className="code-chip">read_products</span> <span className="code-chip">write_products</span> <span className="code-chip">read_orders</span> <span className="code-chip">read_inventory</span> <span className="code-chip">read_locations</span>, then add
+            <span className="code-chip">SHOPIFY_STORE_DOMAIN</span>, <span className="code-chip">SHOPIFY_CLIENT_ID</span> and <span className="code-chip">SHOPIFY_CLIENT_SECRET</span> as Vercel server environment variables yourself and redeploy. The server exchanges them for a short-lived token — never paste the secret in chat or the repo.</p>
           {shopState === 'connected' && <div style={{ marginTop: 10 }}>
             <button className="btn ghost small" onClick={runAudit} disabled={shopBusy}>
               {shopBusy ? <Loader2 size={14} className="spin" /> : <ShoppingBag size={14} />} Run SEO audit

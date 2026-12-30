@@ -5,8 +5,11 @@
 // POST { action: 'seo_audit', limit? }
 //      -> { ok, audited, truncated, counts, rows }  (read-only audit)
 //
-// Security: same-origin only; SHOPIFY_STORE_DOMAIN and SHOPIFY_ADMIN_TOKEN
-// live ONLY in the server environment, added by the founder in Vercel.
+// Security: same-origin only; SHOPIFY_STORE_DOMAIN plus either Dev Dashboard
+// client credentials (SHOPIFY_CLIENT_ID + SHOPIFY_CLIENT_SECRET, preferred)
+// or a legacy SHOPIFY_ADMIN_TOKEN live ONLY in the server environment, added
+// by the founder in Vercel. Client credentials are exchanged server-side for
+// a short-lived access token; secrets/tokens are never returned or logged.
 // This phase performs NO mutations: SEO fixes will be proposed in batches
 // and applied only after explicit founder approval (write_products scope).
 
@@ -19,14 +22,97 @@ const MAX_AUDIT = 250
 const PAGE_SIZE = 50
 const SHORT_DESCRIPTION = 120
 
-const token = (): string => env('SHOPIFY_ADMIN_TOKEN')
+const legacyToken = (): string => env('SHOPIFY_ADMIN_TOKEN')
+const clientId = (): string => env('SHOPIFY_CLIENT_ID')
+const clientSecret = (): string => env('SHOPIFY_CLIENT_SECRET')
+const hasClientCredentials = (): boolean => clientId().length > 0 && clientSecret().length > 0
 const domain = (): string =>
   env('SHOPIFY_STORE_DOMAIN')
     .replace(/^https?:\/\//i, '')
     .replace(/\/.*$/, '')
     .toLowerCase()
 const configured = (): boolean =>
-  token().length > 0 && /^[a-z0-9][a-z0-9-]*\.myshopify\.com$/.test(domain())
+  (legacyToken().length > 0 || hasClientCredentials()) &&
+  /^[a-z0-9][a-z0-9-]*\.myshopify\.com$/.test(domain())
+
+// --- Access-token resolution -------------------------------------------------
+// Dev Dashboard apps have no static shpat_ token: exchange client credentials
+// for a short-lived token and cache it in module memory until near expiry.
+interface TokenResult { ok: boolean; status: number; token?: string; code?: string; error?: string }
+let cachedToken: { value: string; expiresAt: number; domain: string; clientId: string } | null = null
+let tokenExchange: Promise<TokenResult> | null = null
+
+async function exchangeClientCredentials(): Promise<TokenResult> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 15_000)
+  try {
+    const upstream = await fetch(`https://${domain()}/admin/oauth/access_token`, {
+      method: 'POST',
+      signal: controller.signal,
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({
+        client_id: clientId(),
+        client_secret: clientSecret(),
+        grant_type: 'client_credentials',
+      }),
+    })
+    const data = (await upstream.json().catch(() => null)) as {
+      access_token?: unknown
+      expires_in?: unknown
+      error?: unknown
+    } | null
+    const accessToken = typeof data?.access_token === 'string' ? data.access_token : ''
+    if (!upstream.ok || !accessToken) {
+      // Surface only Shopify's machine error code (e.g. invalid_client),
+      // never the secret, token, or raw response body.
+      const rawCode = typeof data?.error === 'string' ? data.error : ''
+      const code = /^[a-z0-9_]+$/i.test(rawCode) ? rawCode : 'shopify_auth_failed'
+      return {
+        ok: false, status: upstream.status === 401 || upstream.status === 400 ? 401 : 502, code,
+        error: `Shopify rejected the Dev Dashboard client credentials (${code}). Check SHOPIFY_CLIENT_ID and SHOPIFY_CLIENT_SECRET in Vercel, and that the app is installed on this store with scopes read_products, write_products, read_orders, read_inventory, read_locations.`,
+      }
+    }
+    const expiresIn = typeof data?.expires_in === 'number' && Number.isFinite(data.expires_in)
+      ? data.expires_in
+      : null
+    if (expiresIn !== null && expiresIn > 90) {
+      cachedToken = {
+        value: accessToken,
+        expiresAt: Date.now() + (expiresIn - 60) * 1000,
+        domain: domain(),
+        clientId: clientId(),
+      }
+    } else {
+      cachedToken = null
+    }
+    return { ok: true, status: 200, token: accessToken }
+  } catch (err) {
+    const aborted = err instanceof Error && err.name === 'AbortError'
+    return {
+      ok: false, status: aborted ? 504 : 502,
+      code: aborted ? 'timeout' : 'network_error',
+      error: aborted
+        ? 'Shopify token exchange took too long. Please try again.'
+        : 'Could not reach Shopify to exchange client credentials.',
+    }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function resolveToken(forceRefresh = false): Promise<TokenResult> {
+  if (!hasClientCredentials()) {
+    return { ok: true, status: 200, token: legacyToken() }
+  }
+  if (!forceRefresh && cachedToken && cachedToken.domain === domain() && cachedToken.clientId === clientId() && cachedToken.expiresAt > Date.now()) {
+    return { ok: true, status: 200, token: cachedToken.value }
+  }
+  if (forceRefresh) cachedToken = null
+  if (!tokenExchange) {
+    tokenExchange = exchangeClientCredentials().finally(() => { tokenExchange = null })
+  }
+  return tokenExchange
+}
 
 interface GqlError { message?: unknown; extensions?: { code?: unknown } }
 interface GqlResult<T> {
@@ -38,54 +124,66 @@ interface GqlResult<T> {
 }
 
 async function shopifyGraphql<T>(query: string, variables?: Record<string, unknown>): Promise<GqlResult<T>> {
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 25_000)
-  try {
-    const upstream = await fetch(`https://${domain()}/admin/api/${API_VERSION}/graphql.json`, {
-      method: 'POST',
-      signal: controller.signal,
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Shopify-Access-Token': token(),
-      },
-      body: JSON.stringify({ query, ...(variables ? { variables } : {}) }),
-    })
-    const data = (await upstream.json().catch(() => null)) as {
-      data?: T
-      errors?: GqlError[]
-    } | null
-    if (upstream.status === 401 || upstream.status === 403) {
-      return {
-        ok: false, status: 401, code: 'invalid_token',
-        error: 'Shopify rejected the Admin API token (invalid, revoked, or missing scopes). Check SHOPIFY_ADMIN_TOKEN and the custom app scopes (read_products, read_orders, read_inventory) in Shopify admin.',
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const auth = await resolveToken(attempt > 0)
+    if (!auth.ok || !auth.token) {
+      return { ok: false, status: auth.status, code: auth.code, error: auth.error }
+    }
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 25_000)
+    try {
+      const upstream = await fetch(`https://${domain()}/admin/api/${API_VERSION}/graphql.json`, {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Shopify-Access-Token': auth.token,
+        },
+        body: JSON.stringify({ query, ...(variables ? { variables } : {}) }),
+      })
+      const data = (await upstream.json().catch(() => null)) as {
+        data?: T
+        errors?: GqlError[]
+      } | null
+      // Cached client-credentials token may have been revoked/expired early:
+      // drop it and retry once with a fresh exchange.
+      if (upstream.status === 401 && hasClientCredentials() && attempt === 0) continue
+      if (upstream.status === 401 || upstream.status === 403) {
+        return {
+          ok: false, status: 401, code: 'invalid_token',
+          error: hasClientCredentials()
+            ? 'Shopify rejected the exchanged access token. Check the Dev Dashboard app is installed on this store with scopes read_products, write_products, read_orders, read_inventory, read_locations, and that SHOPIFY_CLIENT_ID / SHOPIFY_CLIENT_SECRET in Vercel match that app.'
+            : 'Shopify rejected the Admin API token (invalid, revoked, or missing scopes). Check SHOPIFY_ADMIN_TOKEN and the app scopes (read_products, write_products, read_orders, read_inventory, read_locations).',
+        }
       }
+      if (!upstream.ok) {
+        return { ok: false, status: 502, code: 'upstream_error', error: 'Shopify Admin API returned an error. Check SHOPIFY_STORE_DOMAIN (your-store.myshopify.com) and try again.' }
+      }
+      const errors = Array.isArray(data?.errors) ? data.errors : []
+      if (errors.length > 0 && !data?.data) {
+        const accessDenied = errors.some(e =>
+          e?.extensions?.code === 'ACCESS_DENIED' ||
+          (typeof e?.message === 'string' && /access denied|permission/i.test(e.message)))
+        return accessDenied
+          ? {
+              ok: false, status: 403, code: 'missing_scope',
+              error: 'Shopify denied access: the app is missing a required scope. Grant read_products, write_products, read_orders, read_inventory and read_locations in the Dev Dashboard, reinstall/update the app on the store if Shopify asks, then try again.',
+            }
+          : { ok: false, status: 502, code: 'upstream_error', error: 'Shopify Admin API returned a GraphQL error. Please try again.' }
+      }
+      return { ok: true, status: 200, data: data?.data }
+    } catch (err) {
+      const aborted = err instanceof Error && err.name === 'AbortError'
+      return {
+        ok: false, status: aborted ? 504 : 502,
+        code: aborted ? 'timeout' : 'network_error',
+        error: aborted ? 'Shopify Admin API took too long. Please try again.' : 'Could not reach Shopify Admin API.',
+      }
+    } finally {
+      clearTimeout(timer)
     }
-    if (!upstream.ok) {
-      return { ok: false, status: 502, code: 'upstream_error', error: 'Shopify Admin API returned an error. Check SHOPIFY_STORE_DOMAIN (your-store.myshopify.com) and try again.' }
-    }
-    const errors = Array.isArray(data?.errors) ? data.errors : []
-    if (errors.length > 0 && !data?.data) {
-      const accessDenied = errors.some(e =>
-        e?.extensions?.code === 'ACCESS_DENIED' ||
-        (typeof e?.message === 'string' && /access denied|permission/i.test(e.message)))
-      return accessDenied
-        ? {
-            ok: false, status: 403, code: 'missing_scope',
-            error: 'Shopify denied access: the custom app is missing a required scope. Grant read_products, read_orders and read_inventory (write_products later for approved SEO fixes), reinstall the app if Shopify asks, then update the token in Vercel.',
-          }
-        : { ok: false, status: 502, code: 'upstream_error', error: 'Shopify Admin API returned a GraphQL error. Please try again.' }
-    }
-    return { ok: true, status: 200, data: data?.data }
-  } catch (err) {
-    const aborted = err instanceof Error && err.name === 'AbortError'
-    return {
-      ok: false, status: aborted ? 504 : 502,
-      code: aborted ? 'timeout' : 'network_error',
-      error: aborted ? 'Shopify Admin API took too long. Please try again.' : 'Could not reach Shopify Admin API.',
-    }
-  } finally {
-    clearTimeout(timer)
   }
+  return { ok: false, status: 502, code: 'upstream_error', error: 'Shopify Admin API returned an error. Please try again.' }
 }
 
 const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null)
@@ -231,7 +329,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
   if (!configured()) {
     res.status(503).json({
       ok: false, code: 'not_configured',
-      error: 'Shopify is not connected yet. Create a custom app in Shopify admin (scopes: read_products, read_orders, read_inventory), then add SHOPIFY_STORE_DOMAIN and SHOPIFY_ADMIN_TOKEN to the Vercel server environment and redeploy.',
+      error: 'Shopify is not connected yet. Install the Dev Dashboard app on the store (scopes: read_products, write_products, read_orders, read_inventory, read_locations), then add SHOPIFY_STORE_DOMAIN, SHOPIFY_CLIENT_ID and SHOPIFY_CLIENT_SECRET to the Vercel server environment and redeploy.',
     })
     return
   }

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { AlertCircle, Building2, CheckCircle2, Database, KeyRound, Loader2, Megaphone, PlugZap, RotateCcw, Save, ShoppingBag } from 'lucide-react'
 import { getOpenRouterStatus, sendOpenRouterChat, type OpenRouterStatus } from '../lib/openrouter'
 import { Card, PageHead } from '../components/ui'
-import { getSession, isSupabaseConfigured, markTaskDoneOnce } from '../lib/supabase'
+import { getSession, isSupabaseConfigured, logActivity, markTaskDoneOnce } from '../lib/supabase'
 import { fetchMetaInsights, getMetaStatus, type MetaInsights, type MetaState } from '../lib/meta'
 import { fetchShopifySummary, getShopifyStatus, previewShopifySeoFix, runShopifySeoAudit, type ShopifyAudit, type ShopifySeoFixPreview, type ShopifyState, type ShopifySummary } from '../lib/shopify'
 
@@ -54,7 +54,15 @@ export default function Settings({ toast }: { toast: (m: string) => void }) {
     if (sum.ok && sum.summary) setShopSummary(sum.summary)
     if (audit.ok && audit.audit) {
       setShopAudit(audit.audit)
-      if (!silent) toast(`SEO audit done — ${audit.audit.audited} products checked`)
+      if (!silent) {
+        toast(`SEO audit done — ${audit.audit.audited} products checked`)
+        if (isSupabaseConfigured() && getSession()) {
+          const c0 = audit.audit.counts
+          logActivity({ actor: 'Diego Fuentes', action: 'ran Shopify SEO audit —',
+            target: `${audit.audit.audited} products, ${c0.withIssues} with issues, missing title ${c0.missingSeoTitle}, missing meta ${c0.missingMetaDescription}`,
+            kind: 'report', dept: 'Marketing' }).catch(() => { /* activity log is best-effort */ })
+        }
+      }
       // Batch 1 verified complete by live audit: close its office task once.
       const c = audit.audit.counts
       if (c.missingSeoTitle === 0 && c.missingMetaDescription === 0 && isSupabaseConfigured() && getSession()) {
@@ -81,7 +89,14 @@ export default function Settings({ toast }: { toast: (m: string) => void }) {
     setShopPreviewBusy(true); setShopError(null)
     const r = await previewShopifySeoFix()
     setShopPreviewBusy(false)
-    if (r.ok && r.preview) { setShopPreview(r.preview); toast(`SEO fix preview ready — ${r.preview.counts.products} products`) }
+    if (r.ok && r.preview) {
+      setShopPreview(r.preview); toast(`SEO fix preview ready — ${r.preview.counts.products} products`)
+      if (isSupabaseConfigured() && getSession()) {
+        logActivity({ actor: 'Diego Fuentes', action: 'prepared SEO fix preview —',
+          target: `${r.preview.counts.products} products (${r.preview.counts.proposedTitles} titles, ${r.preview.counts.proposedMetas} metas) awaiting founder approval`,
+          kind: 'report', dept: 'Marketing' }).catch(() => { /* activity log is best-effort */ })
+      }
+    }
     else setShopError(r.error ?? 'Shopify SEO fix preview failed.')
   }
   const sbConfigured = isSupabaseConfigured()

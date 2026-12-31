@@ -285,7 +285,7 @@ export async function fetchActivity(limit = 100): Promise<ActivityItem[]> {
   return rows.map(r => {
     const when = typeof r.created_at === 'string' ? new Date(r.created_at) : null
     const time = when && !Number.isNaN(when.getTime())
-      ? when.toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
+      ? when.toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' })
       : ''
     return {
       id: String(r.id ?? ''), time,
@@ -321,5 +321,48 @@ export async function insertAgentRun(run: AgentRunRecord): Promise<void> {
         reason: run.approvalReason || 'Agent flagged this output for founder approval.',
       }),
     })
+  }
+}
+
+/** Logs an activity entry only if no entry with the same target exists yet. */
+export async function logActivityOnce(entry: ActivityEntry): Promise<boolean> {
+  const rows = await rest<{ id: string }[]>(
+    `activity_log?select=id&target=eq.${encodeURIComponent(entry.target)}&limit=1`)
+  if (rows[0]) return false
+  await logActivity(entry)
+  return true
+}
+
+/** Real work already completed today, seeded once so the office shows it. */
+export const REAL_ACTIVITY_SEED: ActivityEntry[] = [
+  { actor: 'Diego Fuentes', action: 'completed Batch 2 clean premium images —', target: '385 product images applied (originals kept in gallery)', kind: 'task', dept: 'Marketing' },
+  { actor: 'Priya Nair', action: 'restocked zero-stock products —', target: '47 products set to stock 10 (zero-stock active 48 → 1)', kind: 'task', dept: 'Operations' },
+  { actor: 'Sofia Reyes', action: 'connected Facebook Page —', target: 'Pet Care Vet page connected for content + video', kind: 'system', dept: 'Marketing' },
+  { actor: 'Noah Brooks', action: 'delivered report —', target: 'Organic sales plan: how the store gets sales without ads', kind: 'report', dept: 'Sales' },
+  { actor: 'Sofia Reyes', action: 'delivered report —', target: 'Ranking plan: Google + Facebook first position roadmap', kind: 'report', dept: 'Marketing' },
+  { actor: 'Sofia Reyes', action: 'audited Facebook page —', target: 'Page optimization + daily posting system started', kind: 'report', dept: 'Marketing' },
+]
+export async function seedRealActivityOnce(): Promise<number> {
+  let added = 0
+  for (const entry of REAL_ACTIVITY_SEED) {
+    if (await logActivityOnce(entry)) added++
+  }
+  return added
+}
+
+export interface LatestAgentRun {
+  status: string; model: string; output: string
+  needsApproval: boolean; approvalReason: string; error: string; finishedAt: string
+}
+/** Latest persisted harness run for a task, so results survive reload. */
+export async function fetchLatestAgentRun(taskId: string): Promise<LatestAgentRun | null> {
+  const rows = await rest<Record<string, unknown>[]>(
+    `agent_runs?select=status,model,output,needs_approval,approval_reason,error,finished_at,created_at&task_id=eq.${encodeURIComponent(taskId)}&order=created_at.desc&limit=1`)
+  const r = rows[0]
+  if (!r) return null
+  return {
+    status: str(r.status), model: str(r.model), output: str(r.output),
+    needsApproval: r.needs_approval === true, approvalReason: str(r.approval_reason),
+    error: str(r.error), finishedAt: str(r.finished_at) || str(r.created_at),
   }
 }

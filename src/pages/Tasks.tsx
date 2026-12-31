@@ -1,8 +1,9 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { AlertCircle, CalendarClock, CheckCircle2, KanbanSquare, List, Loader2, Plus, Sparkles, X } from 'lucide-react'
 import { departments, taskStatusLabel, type Employee, type Priority, type Task, type TaskStatus } from '../data/mock'
 import { Avatar, Card, Empty, PageHead, PriorityTag, Progress, SearchBox } from '../components/ui'
 import { runAgentTask, type AgentRunResult } from '../lib/agent'
+import { fetchLatestAgentRun, getSession, isSupabaseConfigured, type LatestAgentRun } from '../lib/supabase'
 
 interface Props {
   tasks: Task[]; employees: Employee[]; setTaskStatus: (id: string, s: TaskStatus) => void
@@ -20,6 +21,7 @@ export default function Tasks({ tasks, employees, setTaskStatus, addTask, toast,
   const [creating, setCreating] = useState(false)
   const [running, setRunning] = useState(false)
   const [runResult, setRunResult] = useState<AgentRunResult | null>(null)
+  const [savedRun, setSavedRun] = useState<LatestAgentRun | null>(null)
   const [form, setForm] = useState({ title: '', assignee: employees[0]?.name ?? '', priority: 'medium' as Priority, due: 'Tomorrow', brief: '' })
 
   const filtered = useMemo(() => tasks.filter(t =>
@@ -27,7 +29,13 @@ export default function Tasks({ tasks, employees, setTaskStatus, addTask, toast,
     (t.title + t.id + t.assignee + t.tag).toLowerCase().includes(q.toLowerCase())), [tasks, q, dept, prio])
 
   const empOf = (name: string) => employees.find(e => e.name === name)
-  const openTask = (t: Task) => { setSelected(t); setRunResult(null); setRunning(false) }
+  const openTask = (t: Task) => { setSelected(t); setRunResult(null); setSavedRun(null); setRunning(false) }
+  useEffect(() => {
+    if (!selected || !isSupabaseConfigured() || !getSession()) return
+    let live = true
+    fetchLatestAgentRun(selected.id).then(r => { if (live) setSavedRun(r) }).catch(() => { /* no saved run yet */ })
+    return () => { live = false }
+  }, [selected?.id])
   const runWithAgent = async (t: Task) => {
     const emp = empOf(t.assignee)
     setRunning(true); setRunResult(null)
@@ -38,8 +46,7 @@ export default function Tasks({ tasks, employees, setTaskStatus, addTask, toast,
     setRunning(false); setRunResult(result)
     recordAgentRun?.(t, result)
     if (result.ok) {
-      setTaskStatus(t.id, 'review')
-      setSelected(prev => prev && prev.id === t.id ? { ...prev, status: 'review' } : prev)
+      setSelected(prev => prev && prev.id === t.id ? { ...prev, status: 'review', progress: Math.max(prev.progress, 90) } : prev)
       toast(result.needsApproval
         ? `${t.assignee} finished — approval needed before use`
         : `${t.assignee} finished — moved to review`)
@@ -161,6 +168,16 @@ export default function Tasks({ tasks, employees, setTaskStatus, addTask, toast,
           </button>
           {runResult && !runResult.ok && <p className="agent-error" role="alert">
             <AlertCircle size={15} style={{ flex: '0 0 auto', marginTop: 1 }} /><span>{runResult.error}</span></p>}
+          {!runResult && savedRun && <div className="agent-result">
+            <div className="row-between" style={{ marginBottom: 10, flexWrap: 'wrap' }}>
+              <span className={`pill ${savedRun.needsApproval ? 'pill-meeting' : 'pill-working'}`}>
+                {savedRun.status === 'failed' ? 'Last run failed' : savedRun.needsApproval ? 'Approval needed' : 'Last run — ready for review'}
+              </span>
+              {savedRun.model && <span className="code-chip">{savedRun.model}</span>}
+            </div>
+            <pre className="agent-output">{savedRun.output || savedRun.error || 'No output saved.'}</pre>
+            {savedRun.finishedAt && <p className="small muted" style={{ marginTop: 8 }}>Saved {new Date(savedRun.finishedAt).toLocaleString('en-GB')}</p>}
+          </div>}
           {runResult?.ok && <div className="agent-result">
             <div className="row-between" style={{ marginBottom: 10, flexWrap: 'wrap' }}>
               <span className={`pill ${runResult.needsApproval ? 'pill-meeting' : 'pill-working'}`}>

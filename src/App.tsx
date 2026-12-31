@@ -22,7 +22,7 @@ import Settings from './pages/Settings'
 import Login from './pages/Login'
 import {
   ensureFreshSession, fetchActivity, fetchEmployees, fetchTasks, getSession, insertAgentRun, insertEmployee,
-  insertTask, isSupabaseConfigured, logActivity, signOut, updateEmployeeStatus, updateTaskStatus,
+  insertTask, isSupabaseConfigured, logActivity, seedRealActivityOnce, signOut, updateEmployeeStatus, updateTaskStatus,
   type Session,
 } from './lib/supabase'
 
@@ -66,6 +66,7 @@ export default function App() {
   const dbConfigured = isSupabaseConfigured()
   const [session, setSession] = useState<Session | null>(() => (dbConfigured ? getSession() : null))
   const [dbLive, setDbLive] = useState(false)
+  const [lastSync, setLastSync] = useState<Date | null>(null)
   const dbReady = dbConfigured && session !== null
 
   const toast = (m: string) => {
@@ -129,6 +130,10 @@ export default function App() {
     }), 'Could not save agent run to database')
     recordActivity({ actor: task.assignee, action: result.ok ? 'completed agent run on' : 'agent run failed on',
       target: task.title, kind: 'task', dept: task.dept, taskId: task.id })
+    if (result.ok) {
+      setTasks(ts => ts.map(t => t.id === task.id ? { ...t, status: 'review' as TaskStatus, progress: Math.max(t.progress, 90) } : t))
+      persist(updateTaskStatus(task.id, 'review', Math.max(task.progress, 90)), 'Could not move task to review')
+    }
   }
 
   // Load real data when Supabase is configured and the founder is signed in.
@@ -143,17 +148,33 @@ export default function App() {
   useEffect(() => {
     if (!dbReady) { setDbLive(false); return }
     let live = true
-    Promise.all([fetchEmployees(), fetchTasks(), fetchActivity().catch(() => [] as ActivityItem[])])
-      .then(([emps, tsks, acts]) => {
+    let seeded = false
+    const refresh = async (first = false) => {
+      try {
+        const [emps, tsks, acts] = await Promise.all([
+          fetchEmployees(), fetchTasks(), fetchActivity().catch(() => [] as ActivityItem[])])
         if (!live) return
         if (emps.length) setEmployees(emps)
         setTasks(tsks)
-        setActivityItems(acts)
+        setActivityItems(prev => {
+          const local = prev.filter(a => a.id.startsWith('local-') &&
+            !acts.some(x => x.actor === a.actor && x.action === a.action && x.target === a.target))
+          return [...local, ...acts].slice(0, 100)
+        })
         setDbLive(true)
-        toast('Connected to Supabase — live company data loaded')
-      })
-      .catch(() => { if (live) toast('Database load failed — check Supabase and sign-in') })
-    return () => { live = false }
+        setLastSync(new Date())
+        if (first) toast('Connected — office is live, updating every 10 seconds')
+        if (!seeded) {
+          seeded = true
+          seedRealActivityOnce().then(n => { if (n > 0 && live) void refresh() }).catch(() => { /* retried next sign-in */ })
+        }
+      } catch {
+        if (live && first) toast('Database load failed — check Supabase and sign-in')
+      }
+    }
+    void refresh(true)
+    const timer = window.setInterval(() => { if (!document.hidden) void refresh() }, 10000)
+    return () => { live = false; window.clearInterval(timer) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dbReady])
 
@@ -261,6 +282,9 @@ export default function App() {
                 </button>)}
           </div>}
         </div>
+        {dbLive && lastSync && <span className="live-indicator" role="status" title="Office data refreshes every 10 seconds">
+          <i />Live · updated {lastSync.toLocaleTimeString('en-GB')}
+        </span>}
         <div className="rel">
           <button className="icon-btn" onClick={() => setShowNotifs(!showNotifs)} aria-label="Notifications" aria-expanded={showNotifs}>
             <Bell size={18} />{reviewCount > 0 && <span className="ping" />}

@@ -212,6 +212,16 @@ export async function updateTaskStatus(id: string, status: TaskStatus, progress?
   })
 }
 
+/** Marks a task done once and logs it. Returns true only when this call did the transition. */
+export async function markTaskDoneOnce(id: string, activity: ActivityEntry): Promise<boolean> {
+  const rows = await rest<{ id: string; status: string }[]>(
+    `tasks?select=id,status&id=eq.${encodeURIComponent(id)}&limit=1`)
+  if (!rows[0] || rows[0].status === 'done') return false
+  await updateTaskStatus(id, 'done', 100)
+  await logActivity(activity)
+  return true
+}
+
 export async function insertTask(t: Task): Promise<void> {
   const [departmentId, assigneeId] = await Promise.all([
     lookupId('departments', t.dept),

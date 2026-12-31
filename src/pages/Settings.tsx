@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { AlertCircle, Building2, CheckCircle2, Database, KeyRound, Loader2, Megaphone, PlugZap, RotateCcw, Save, ShoppingBag } from 'lucide-react'
 import { getOpenRouterStatus, sendOpenRouterChat, type OpenRouterStatus } from '../lib/openrouter'
 import { Card, PageHead } from '../components/ui'
-import { getSession, isSupabaseConfigured } from '../lib/supabase'
+import { getSession, isSupabaseConfigured, markTaskDoneOnce } from '../lib/supabase'
 import { fetchMetaInsights, getMetaStatus, type MetaInsights, type MetaState } from '../lib/meta'
 import { fetchShopifySummary, getShopifyStatus, previewShopifySeoFix, runShopifySeoAudit, type ShopifyAudit, type ShopifySeoFixPreview, type ShopifyState, type ShopifySummary } from '../lib/shopify'
 
@@ -46,15 +46,37 @@ export default function Settings({ toast }: { toast: (m: string) => void }) {
   const [shopPreviewBusy, setShopPreviewBusy] = useState(false)
   const [shopBusy, setShopBusy] = useState(false)
   const [shopError, setShopError] = useState<string | null>(null)
-  useEffect(() => { let live = true; getShopifyStatus().then(st => { if (live) setShopState(st) }); return () => { live = false } }, [])
-  const runAudit = async () => {
+  const shopAutoRan = useRef(false)
+  const runAudit = async (silent = false) => {
     setShopBusy(true); setShopError(null)
-    const [sum, audit] = await Promise.all([fetchShopifySummary(), runShopifySeoAudit()])
+    const [sum, audit] = await Promise.all([fetchShopifySummary(), runShopifySeoAudit(1000)])
     setShopBusy(false)
     if (sum.ok && sum.summary) setShopSummary(sum.summary)
-    if (audit.ok && audit.audit) { setShopAudit(audit.audit); toast(`SEO audit done — ${audit.audit.audited} products checked`) }
-    else setShopError(audit.error ?? sum.error ?? 'Shopify SEO audit failed.')
+    if (audit.ok && audit.audit) {
+      setShopAudit(audit.audit)
+      if (!silent) toast(`SEO audit done — ${audit.audit.audited} products checked`)
+      // Batch 1 verified complete by live audit: close its office task once.
+      const c = audit.audit.counts
+      if (c.missingSeoTitle === 0 && c.missingMetaDescription === 0 && isSupabaseConfigured() && getSession()) {
+        markTaskDoneOnce('seo-batch-1', {
+          actor: 'Diego Fuentes', action: 'completed Batch 1 SEO title/meta fix',
+          target: `Missing SEO title 80 → 0, missing meta 62 → 0 (${audit.audit.audited} products audited)`,
+          kind: 'task', dept: 'Marketing', taskId: 'seo-batch-1',
+        }).then(done => { if (done) toast('Batch 1 task marked done in your office') }).catch(() => { /* task sync retried next visit */ })
+      }
+    }
+    else if (!silent) setShopError(audit.error ?? sum.error ?? 'Shopify SEO audit failed.')
   }
+  useEffect(() => {
+    let live = true
+    getShopifyStatus().then(st => {
+      if (!live) return
+      setShopState(st)
+      if (st === 'connected' && !shopAutoRan.current) { shopAutoRan.current = true; void runAudit(true) }
+    })
+    return () => { live = false }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
   const runPreview = async () => {
     setShopPreviewBusy(true); setShopError(null)
     const r = await previewShopifySeoFix()
@@ -231,13 +253,14 @@ export default function Settings({ toast }: { toast: (m: string) => void }) {
             Setup: install the Dev Dashboard app on the store with scopes <span className="code-chip">read_products</span> <span className="code-chip">write_products</span> <span className="code-chip">read_orders</span> <span className="code-chip">read_inventory</span> <span className="code-chip">read_locations</span>, then add
             <span className="code-chip">SHOPIFY_STORE_DOMAIN</span>, <span className="code-chip">SHOPIFY_CLIENT_ID</span> and <span className="code-chip">SHOPIFY_CLIENT_SECRET</span> as Vercel server environment variables yourself and redeploy. The server exchanges them for a short-lived token — never paste the secret in chat or the repo.</p>
           {shopState === 'connected' && <div style={{ marginTop: 10 }}>
-            <button className="btn ghost small" onClick={runAudit} disabled={shopBusy}>
+            <button className="btn ghost small" onClick={() => void runAudit()} disabled={shopBusy}>
               {shopBusy ? <Loader2 size={14} className="spin" /> : <ShoppingBag size={14} />} Run SEO audit
             </button>
             <button className="btn ghost small" onClick={runPreview} disabled={shopPreviewBusy} style={{ marginLeft: 8 }}>
               {shopPreviewBusy ? <Loader2 size={14} className="spin" /> : <ShoppingBag size={14} />} Preview SEO fix batch
             </button>
           </div>}
+          {shopState === 'connected' && shopBusy && !shopAudit && <p className="small muted" style={{ marginTop: 10 }}><Loader2 size={14} className="spin" style={{ verticalAlign: -2, marginRight: 6 }} />Loading live store audit…</p>}
           {shopError && <p className="agent-error" role="alert"><AlertCircle size={15} style={{ flex: '0 0 auto', marginTop: 1 }} /><span>{shopError}</span></p>}
           {shopSummary && <p className="small muted" style={{ marginTop: 10 }}>
             {shopSummary.shop.name ?? 'Store'}{shopSummary.shop.domain ? ` · ${shopSummary.shop.domain}` : ''}
@@ -255,7 +278,12 @@ export default function Settings({ toast }: { toast: (m: string) => void }) {
               <div><small>Missing image</small><b>{shopAudit.counts.missingImage}</b></div>
               <div><small>Duplicate titles</small><b>{shopAudit.counts.duplicateTitles}</b></div>
             </div>
-            <p className="small muted" style={{ marginTop: 8 }}>Read-only audit — no product was changed. Fixes come as an approval batch next.</p>
+            {shopAudit.counts.missingSeoTitle === 0 && shopAudit.counts.missingMetaDescription === 0
+              ? <p className="or-test-result" role="status" style={{ marginTop: 10 }}>
+                  <CheckCircle2 size={15} style={{ verticalAlign: -2, marginRight: 6 }} />
+                  <b>Batch 1 complete</b> — missing SEO title 80 → 0 · missing meta description 62 → 0, verified by this live audit of {shopAudit.audited} products.
+                </p>
+              : <p className="small muted" style={{ marginTop: 8 }}>Live audit counts above — fixes are applied only as a founder-approved batch.</p>}
           </>}
           {shopPreview && <>
             <div className="meta-metrics">

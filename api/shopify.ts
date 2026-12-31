@@ -8,6 +8,9 @@
 //      -> { ok, scanned, truncated, counts, proposals }  (read-only)
 // POST { action: 'seo_fix_apply', items: [{ id, seoTitle?, metaDescription? }] }
 //      -> { ok, counts, results }  (write; founder-approved batches only)
+// POST { action: 'image_apply', items: [{ productId, filename, altText, imageBase64 }] }
+//      -> { ok, counts, results }  (write; founder-approved Batch 2 only.
+//         Adds cleaned image as new first media; original media is KEPT.)
 //
 // Security: same-origin only; SHOPIFY_STORE_DOMAIN plus either Dev Dashboard
 // client credentials (SHOPIFY_CLIENT_ID + SHOPIFY_CLIENT_SECRET, preferred)
@@ -497,6 +500,116 @@ async function seoFixApply(res: ApiResponse, rawItems: unknown): Promise<void> {
   })
 }
 
+
+// --- Batch 2 image apply: staged upload -> create media -> reorder first ---
+// Original media is never deleted here (founder: original stays original).
+const MAX_IMAGE_ITEMS = 3
+const MAX_IMAGE_B64 = 1_600_000
+
+async function imageApplyOne(item: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const productId = str(item.productId)
+  const filenameRaw = str(item.filename) ?? 'cleaned-product.jpg'
+  const filename = filenameRaw.replace(/[^a-zA-Z0-9._-]/g, '-').slice(0, 120)
+  const altText = (str(item.altText) ?? '').slice(0, 255)
+  const b64 = typeof item.imageBase64 === 'string' ? item.imageBase64 : ''
+  if (!productId || !/^gid:\/\/shopify\/Product\/\d+$/.test(productId)) return { productId, ok: false, error: 'Invalid product id.' }
+  if (!b64 || b64.length > MAX_IMAGE_B64) return { productId, ok: false, error: 'Image missing or too large.' }
+  let bytes: Uint8Array
+  try {
+    const bin = atob(b64)
+    bytes = new Uint8Array(bin.length)
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+  } catch { return { productId, ok: false, error: 'Invalid base64 image.' } }
+  if (bytes.length < 1000) return { productId, ok: false, error: 'Image too small.' }
+
+  const staged = await shopifyGraphql<{
+    stagedUploadsCreate?: {
+      stagedTargets?: { url?: unknown; resourceUrl?: unknown; parameters?: { name?: unknown; value?: unknown }[] }[]
+      userErrors?: { message?: unknown }[]
+    }
+  }>(
+    `mutation($input: [StagedUploadInput!]!) {
+      stagedUploadsCreate(input: $input) {
+        stagedTargets { url resourceUrl parameters { name value } }
+        userErrors { field message }
+      }
+    }`,
+    { input: [{ resource: 'PRODUCT_IMAGE', filename, mimeType: 'image/jpeg', httpMethod: 'POST', fileSize: String(bytes.length) }] },
+  )
+  const target = staged.data?.stagedUploadsCreate?.stagedTargets?.[0]
+  const uploadUrl = str(target?.url)
+  const resourceUrl = str(target?.resourceUrl)
+  if (!staged.ok || !uploadUrl || !resourceUrl) {
+    const msg = (staged.data?.stagedUploadsCreate?.userErrors ?? []).map(e => str(e.message)).filter(Boolean).join('; ')
+    return { productId, ok: false, error: msg || staged.error || 'Staged upload create failed.' }
+  }
+  const form = new FormData()
+  for (const param of target?.parameters ?? []) {
+    const n = str(param?.name); const v = typeof param?.value === 'string' ? param.value : null
+    if (n && v !== null) form.append(n, v)
+  }
+  form.append('file', new Blob([bytes as BlobPart], { type: 'image/jpeg' }), filename)
+  const upload = await fetch(uploadUrl, { method: 'POST', body: form }).catch(() => null)
+  if (!upload || !(upload.status >= 200 && upload.status < 300)) {
+    return { productId, ok: false, error: `Staged upload failed (${upload?.status ?? 'network'}).` }
+  }
+
+  const created = await shopifyGraphql<{
+    productCreateMedia?: {
+      media?: { id?: unknown; status?: unknown; alt?: unknown; image?: { url?: unknown } | null }[]
+      mediaUserErrors?: { message?: unknown }[]
+    }
+  }>(
+    `mutation($productId: ID!, $media: [CreateMediaInput!]!) {
+      productCreateMedia(productId: $productId, media: $media) {
+        media { id status alt ... on MediaImage { image { url } } }
+        mediaUserErrors { field message }
+      }
+    }`,
+    { productId, media: [{ originalSource: resourceUrl, mediaContentType: 'IMAGE', ...(altText ? { alt: altText } : {}) }] },
+  )
+  const media = created.data?.productCreateMedia?.media?.[0]
+  const mediaId = str(media?.id)
+  if (!created.ok || !mediaId) {
+    const msg = (created.data?.productCreateMedia?.mediaUserErrors ?? []).map(e => str(e.message)).filter(Boolean).join('; ')
+    return { productId, ok: false, error: msg || created.error || 'productCreateMedia failed.' }
+  }
+
+  const reorder = await shopifyGraphql<{
+    productReorderMedia?: { job?: { id?: unknown } | null; mediaUserErrors?: { message?: unknown }[] }
+  }>(
+    `mutation($id: ID!, $moves: [MoveInput!]!) {
+      productReorderMedia(id: $id, moves: $moves) {
+        job { id }
+        mediaUserErrors { field message }
+      }
+    }`,
+    { id: productId, moves: [{ id: mediaId, newPosition: '0' }] },
+  )
+  const reorderErrors = (reorder.data?.productReorderMedia?.mediaUserErrors ?? []).map(e => str(e.message)).filter(Boolean)
+  return {
+    productId, ok: true, mediaId,
+    status: str(media?.status), imageUrl: str(media?.image?.url),
+    reordered: reorder.ok && reorderErrors.length === 0,
+    ...(reorderErrors.length ? { reorderError: reorderErrors.join('; ') } : {}),
+  }
+}
+
+async function imageApply(res: ApiResponse, rawItems: unknown): Promise<void> {
+  if (!Array.isArray(rawItems) || rawItems.length === 0 || rawItems.length > MAX_IMAGE_ITEMS) {
+    res.status(400).json({ ok: false, code: 'bad_request', error: `items must be 1-${MAX_IMAGE_ITEMS} cleaned images per request.` })
+    return
+  }
+  const results: Record<string, unknown>[] = []
+  for (const raw of rawItems) {
+    const item = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+    try { results.push(await imageApplyOne(item)) }
+    catch { results.push({ productId: str(item.productId), ok: false, error: 'Image apply failed unexpectedly.' }) }
+  }
+  const applied = results.filter(r => r.ok).length
+  res.status(200).json({ ok: true, counts: { requested: results.length, applied, failed: results.length - applied }, results })
+}
+
 export default async function handler(req: ApiRequest, res: ApiResponse): Promise<void> {
   res.setHeader('Cache-Control', 'no-store')
   if (isCrossSite(req)) {
@@ -528,5 +641,6 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
   if (action === 'seo_audit') return seoAudit(res, parsed.body.limit)
   if (action === 'seo_fix_preview') return seoFixPreview(res)
   if (action === 'seo_fix_apply') return seoFixApply(res, parsed.body.items)
-  res.status(400).json({ ok: false, error: "Unknown action. Use 'summary', 'seo_audit', 'seo_fix_preview' or 'seo_fix_apply'.", code: 'bad_request' })
+  if (action === 'image_apply') return imageApply(res, parsed.body.items)
+  res.status(400).json({ ok: false, error: "Unknown action. Use 'summary', 'seo_audit', 'seo_fix_preview', 'seo_fix_apply' or 'image_apply'.", code: 'bad_request' })
 }

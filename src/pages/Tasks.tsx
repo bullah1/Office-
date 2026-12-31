@@ -2,7 +2,9 @@ import { useEffect, useMemo, useState } from 'react'
 import { AlertCircle, CalendarClock, CheckCircle2, KanbanSquare, List, Loader2, Plus, Sparkles, X } from 'lucide-react'
 import { departments, taskStatusLabel, type Employee, type Priority, type Task, type TaskStatus } from '../data/mock'
 import { Avatar, Card, Empty, PageHead, PriorityTag, Progress, SearchBox } from '../components/ui'
-import { runAgentTask, type AgentRunResult } from '../lib/agent'
+import type { AgentRunResult } from '../lib/agent'
+import { executeTask, looksLikePost, publishToFacebook } from '../lib/execute'
+import { logActivity } from '../lib/supabase'
 import { fetchLatestAgentRun, getSession, isSupabaseConfigured, type LatestAgentRun } from '../lib/supabase'
 
 interface Props {
@@ -22,6 +24,8 @@ export default function Tasks({ tasks, employees, setTaskStatus, addTask, toast,
   const [running, setRunning] = useState(false)
   const [runResult, setRunResult] = useState<AgentRunResult | null>(null)
   const [savedRun, setSavedRun] = useState<LatestAgentRun | null>(null)
+  const [publishing, setPublishing] = useState(false)
+  const [publishedLink, setPublishedLink] = useState('')
   const [form, setForm] = useState({ title: '', assignee: employees[0]?.name ?? '', priority: 'medium' as Priority, due: 'Tomorrow', brief: '' })
 
   const filtered = useMemo(() => tasks.filter(t =>
@@ -29,7 +33,7 @@ export default function Tasks({ tasks, employees, setTaskStatus, addTask, toast,
     (t.title + t.id + t.assignee + t.tag).toLowerCase().includes(q.toLowerCase())), [tasks, q, dept, prio])
 
   const empOf = (name: string) => employees.find(e => e.name === name)
-  const openTask = (t: Task) => { setSelected(t); setRunResult(null); setSavedRun(null); setRunning(false) }
+  const openTask = (t: Task) => { setSelected(t); setRunResult(null); setSavedRun(null); setRunning(false); setPublishedLink('') }
   useEffect(() => {
     if (!selected || !isSupabaseConfigured() || !getSession()) return
     let live = true
@@ -37,12 +41,11 @@ export default function Tasks({ tasks, employees, setTaskStatus, addTask, toast,
     return () => { live = false }
   }, [selected?.id])
   const runWithAgent = async (t: Task) => {
-    const emp = empOf(t.assignee)
-    setRunning(true); setRunResult(null)
-    const result = await runAgentTask({
-      taskTitle: t.title, brief: t.brief, employeeName: t.assignee,
-      role: emp?.role ?? 'AI Employee', dept: t.dept,
-    })
+    setRunning(true); setRunResult(null); setPublishedLink('')
+    const ex = await executeTask(t.title, t.brief, t.assignee)
+    const result: AgentRunResult = ex.ok
+      ? { ok: true, output: ex.output, model: ex.model, usage: ex.usage, needsApproval: true, approvalReason: 'Founder approval before publishing or applying.' }
+      : { ok: false, error: ex.error, code: ex.code }
     setRunning(false); setRunResult(result)
     recordAgentRun?.(t, result)
     if (result.ok) {
@@ -52,6 +55,20 @@ export default function Tasks({ tasks, employees, setTaskStatus, addTask, toast,
         : `${t.assignee} finished — moved to review`)
     } else {
       toast('Agent run could not complete')
+    }
+  }
+  const publishOutput = async (t: Task, message: string) => {
+    setPublishing(true)
+    const r = await publishToFacebook(message)
+    setPublishing(false)
+    if (r.ok && r.link) {
+      setPublishedLink(r.link)
+      toast('Facebook-এ post হয়ে গেছে')
+      if (isSupabaseConfigured() && getSession()) {
+        logActivity({ actor: t.assignee, action: 'published Facebook post from', target: `${t.title} — ${r.link}`, kind: 'task', dept: t.dept, taskId: t.id }).catch(() => {})
+      }
+    } else {
+      toast(r.error || 'Facebook post failed')
     }
   }
   const change = (t: Task, s: TaskStatus) => {
@@ -159,12 +176,12 @@ export default function Tasks({ tasks, employees, setTaskStatus, addTask, toast,
         <div className="agent-run">
           <p className="small" style={{ fontWeight: 700, marginBottom: 4 }}>Agent harness</p>
           <p className="small muted" style={{ marginBottom: 12 }}>
-            {selected.assignee} works this task now and returns a plan + deliverable draft.
-            Nothing is spent or sent externally; anything risky is flagged for your approval.
+            {selected.assignee} নিজে কাজটা করে দেবে — live Shopify data টেনে output বানাবে।
+            Publish/apply হবে শুধু তোমার approval-এ।
           </p>
           <button className="btn primary" onClick={() => runWithAgent(selected)} disabled={running}>
             {running ? <><Loader2 size={15} className="spin" /> {selected.assignee.split(' ')[0]} is working…</>
-              : <><Sparkles size={15} /> Run with AI employee</>}
+              : <><Sparkles size={15} /> AI দিয়ে কাজ করাও</>}
           </button>
           {runResult && !runResult.ok && <p className="agent-error" role="alert">
             <AlertCircle size={15} style={{ flex: '0 0 auto', marginTop: 1 }} /><span>{runResult.error}</span></p>}
@@ -187,6 +204,13 @@ export default function Tasks({ tasks, employees, setTaskStatus, addTask, toast,
               {runResult.model && <span className="code-chip">{runResult.model}</span>}
             </div>
             <pre className="agent-output">{runResult.output}</pre>
+            {looksLikePost(selected.title, runResult.output ?? '') && !publishedLink && (
+              <button className="btn primary" style={{ marginTop: 12 }} disabled={publishing}
+                onClick={() => publishOutput(selected, runResult.output!)}>
+                {publishing ? <><Loader2 size={15} className="spin" /> Post হচ্ছে…</> : 'Approve & Facebook-এ post করো'}
+              </button>)}
+            {publishedLink && <p className="small" style={{ marginTop: 12 }}>
+              <CheckCircle2 size={14} style={{ verticalAlign: -2 }} /> Published: <a href={publishedLink} target="_blank" rel="noreferrer">{publishedLink}</a></p>}
           </div>}
         </div>
       </aside>

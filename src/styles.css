@@ -466,3 +466,14 @@ input[type=range]{accent-color:var(--accent);width:100%}
 .live-indicator{display:inline-flex;align-items:center;gap:7px;font-size:12px;font-weight:650;color:var(--green);background:var(--green-bg);padding:5px 11px;border-radius:99px;white-space:nowrap}
 .live-indicator i{width:8px;height:8px;border-radius:50%;background:#12b76a;animation:pulse 1.6s infinite}
 @media(max-width:760px){.live-indicator{font-size:11px;padding:4px 8px}}
+
+/* Automations (autonomous engine) */
+.auto-chips{display:flex;gap:8px;flex-wrap:wrap}
+.auto-card{display:flex;flex-direction:column}
+.auto-flow{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-top:14px}
+.auto-flow span{display:inline-flex;align-items:center;gap:6px;background:#f4f3ff;border:1px solid #e4e0ff;color:#42307d;font-size:12px;font-weight:650;padding:6px 10px;border-radius:99px}
+.auto-arrow{color:#98a2b3;flex:0 0 auto}
+.auto-result{margin-top:14px;background:#f8fafc;border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+.auto-result-head{display:flex;gap:8px;align-items:flex-start;text-align:left;font-size:13.5px;font-weight:600;color:var(--ink-2);width:100%}
+.auto-result-head span{flex:1}
+@media(max-width:560px){.auto-flow span{font-size:11px;padding:5px 8px}}

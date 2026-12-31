@@ -366,3 +366,64 @@ export async function fetchLatestAgentRun(taskId: string): Promise<LatestAgentRu
     error: str(r.error), finishedAt: str(r.finished_at) || str(r.created_at),
   }
 }
+
+// --- Automation runs ---------------------------------------------------------
+export interface AutomationRunRecord {
+  workflowId: string; workflowName: string; trigger: 'schedule' | 'manual' | 'webhook'
+  ok: boolean; owner: string; headline: string; output: string; model: string
+  needsApproval: boolean; error?: string; startedAt: string; finishedAt: string
+}
+/** Persists a manual automation run. Falls back to agent_runs (task-linked
+ *  only) + activity when supabase/automation.sql has not been run yet. */
+export async function insertAutomationRun(run: AutomationRunRecord, taskId?: string): Promise<'automation_runs' | 'fallback'> {
+  try {
+    await rest('automation_runs', {
+      method: 'POST',
+      body: JSON.stringify({
+        workflow_id: run.workflowId, workflow_name: run.workflowName, trigger: run.trigger,
+        status: run.ok ? 'succeeded' : 'failed', owner: run.owner, headline: run.headline,
+        output: run.output, model: run.model, needs_approval: run.needsApproval,
+        error: run.error ?? '', started_at: run.startedAt, finished_at: run.finishedAt,
+      }),
+    })
+    return 'automation_runs'
+  } catch {
+    if (taskId) {
+      await insertAgentRun({
+        taskId, employeeName: run.owner, status: run.ok ? 'succeeded' : 'failed',
+        model: run.model, output: `[automation:${run.workflowId}] ${run.headline}\n\n${run.output}`,
+        needsApproval: run.needsApproval,
+        approvalReason: run.needsApproval ? 'Automation output needs founder approval.' : '',
+        error: run.error,
+      }).catch(() => { /* activity log below is the minimum record */ })
+    }
+    return 'fallback'
+  }
+}
+
+export interface AutomationRunRow {
+  workflowId: string; ok: boolean; headline: string; output: string
+  trigger: string; finishedAt: string
+}
+/** Latest run per workflow from automation_runs; empty until migration runs. */
+export async function fetchAutomationRuns(): Promise<AutomationRunRow[]> {
+  try {
+    const rows = await rest<Record<string, unknown>[]>(
+      'automation_runs?select=workflow_id,status,headline,output,trigger,finished_at,created_at&order=created_at.desc&limit=50')
+    const seen = new Set<string>()
+    const latest: AutomationRunRow[] = []
+    for (const r of rows) {
+      const id = str(r.workflow_id)
+      if (!id || seen.has(id)) continue
+      seen.add(id)
+      latest.push({
+        workflowId: id, ok: r.status === 'succeeded', headline: str(r.headline),
+        output: str(r.output), trigger: str(r.trigger),
+        finishedAt: str(r.finished_at) || str(r.created_at),
+      })
+    }
+    return latest
+  } catch {
+    return []
+  }
+}

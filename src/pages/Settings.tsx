@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
-import { AlertCircle, Building2, CheckCircle2, Database, KeyRound, Loader2, Megaphone, PlugZap, RotateCcw, Save, ShoppingBag } from 'lucide-react'
+import { AlertCircle, Building2, CheckCircle2, Database, KeyRound, Loader2, Megaphone, MessageCircle, PlugZap, RotateCcw, Save, ShoppingBag } from 'lucide-react'
 import { getOpenRouterStatus, sendOpenRouterChat, type OpenRouterStatus } from '../lib/openrouter'
 import { Card, PageHead } from '../components/ui'
 import { getSession, isSupabaseConfigured, logActivity, markTaskDoneOnce } from '../lib/supabase'
 import { fetchMetaInsights, getMetaStatus, type MetaInsights, type MetaState } from '../lib/meta'
+import { fetchFbWebhookStatus } from '../lib/automation'
 import { fetchShopifySummary, getShopifyStatus, previewShopifySeoFix, runShopifySeoAudit, type ShopifyAudit, type ShopifySeoFixPreview, type ShopifyState, type ShopifySummary } from '../lib/shopify'
 
 interface SettingsState {
@@ -99,6 +100,8 @@ export default function Settings({ toast }: { toast: (m: string) => void }) {
     }
     else setShopError(r.error ?? 'Shopify SEO fix preview failed.')
   }
+  const [fbWebhook, setFbWebhook] = useState<boolean | null>(null)
+  useEffect(() => { let live = true; fetchFbWebhookStatus().then(v => { if (live) setFbWebhook(v) }); return () => { live = false } }, [])
   const sbConfigured = isSupabaseConfigured()
   const sbSession = sbConfigured ? getSession() : null
   const testConnection = async () => {
@@ -320,6 +323,26 @@ export default function Settings({ toast }: { toast: (m: string) => void }) {
               Preview only — nothing was written to the store. Applying this batch needs your explicit founder approval first; existing SEO values are never overwritten.
             </p>
           </>}
+        </div>
+      </div>
+
+      <div className="integration-row">
+        <span className="dept-icon" style={{ background: '#175cd3' }}><MessageCircle size={19} /></span>
+        <div className="grow">
+          <div className="row-between" style={{ flexWrap: 'wrap' }}>
+            <b>Facebook Page auto-reply — office webhook</b>
+            <span className={`pill ${fbWebhook ? 'pill-working' : 'pill-meeting'}`}>
+              {fbWebhook === null ? <Loader2 size={13} className="spin" /> : fbWebhook ? <CheckCircle2 size={13} /> : <AlertCircle size={13} />}
+              {fbWebhook === null ? 'Checking…' : fbWebhook ? 'Connected — office replies automatically' : 'Not connected yet'}
+            </span>
+          </div>
+          <p>Customer messages the Page → office AI replies in Bangla itself (no human, no copy-paste).
+            Endpoint <span className="code-chip">/api/fb-webhook</span> is built; connect it once via a Meta app:
+            Messenger product → Page access token → webhook callback
+            <span className="code-chip">https://office-ecru-ten.vercel.app/api/fb-webhook</span>, subscribe the Page to
+            <span className="code-chip">messages</span>, then add <span className="code-chip">FB_PAGE_ACCESS_TOKEN</span> and
+            <span className="code-chip">FB_VERIFY_TOKEN</span> in Vercel env yourself and redeploy.
+            Full steps: <span className="code-chip">docs/FACEBOOK-AUTOMATION.md</span>. Never paste the token in chat or the repo.</p>
         </div>
       </div>
       <p className="small muted" style={{ marginTop: 14, display: 'flex', gap: 7, alignItems: 'flex-start' }}>

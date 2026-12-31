@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity as ActivityIcon, Armchair, BarChart3, Bell, Building2, CheckCircle2, ChevronsLeft, ChevronsRight,
   Gauge, LayoutDashboard, ListChecks, Menu, Orbit, PlugZap, Search, Settings as SettingsIcon,
-  LogOut, Users, Video, X,
+  LogOut, Users, Video, Workflow, X,
 } from 'lucide-react'
 import {
   initialEmployees, initialTasks,
@@ -19,6 +19,7 @@ import ActivityPage from './pages/Activity'
 import Reports from './pages/Reports'
 import ApiUsage from './pages/ApiUsage'
 import Settings from './pages/Settings'
+import Automations from './pages/Automations'
 import Login from './pages/Login'
 import {
   ensureFreshSession, fetchActivity, fetchEmployees, fetchTasks, getSession, insertAgentRun, insertEmployee,
@@ -37,6 +38,7 @@ const NAV: { section: string; items: { id: PageId; label: string; icon: typeof G
     { id: 'tasks', label: 'Task Management', icon: ListChecks },
     { id: 'meeting', label: 'AI Meeting Room', icon: Video },
     { id: 'activity', label: 'Agent Activity', icon: ActivityIcon },
+    { id: 'automations', label: 'Automations', icon: Workflow },
   ] },
   { section: 'Control', items: [
     { id: 'reports', label: 'Reports & Analytics', icon: BarChart3 },
@@ -47,7 +49,7 @@ const NAV: { section: string; items: { id: PageId; label: string; icon: typeof G
 const TITLES: Record<PageId, string> = {
   overview: 'Overview Dashboard', office: 'Virtual Office', employees: 'AI Employees', departments: 'Departments',
   tasks: 'Task Management', meeting: 'AI Meeting Room', activity: 'Agent Activity',
-  reports: 'Reports & Analytics', api: 'API Usage', settings: 'Office Settings',
+  reports: 'Reports & Analytics', api: 'API Usage', settings: 'Office Settings', automations: 'Automations',
 }
 
 export default function App() {
@@ -316,6 +318,7 @@ export default function App() {
         {page === 'activity' && <ActivityPage employees={displayEmployees} activityItems={activityItems} toast={toast} />}
         {page === 'reports' && <Reports employees={displayEmployees} tasks={tasks} toast={toast} />}
         {page === 'api' && <ApiUsage toast={toast} />}
+        {page === 'automations' && <Automations toast={toast} />}
         {page === 'settings' && <Settings toast={toast} />}
       </main>
     </div>

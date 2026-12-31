@@ -1,4 +1,4 @@
-export type PageId = 'overview' | 'office' | 'employees' | 'departments' | 'tasks' | 'meeting' | 'activity' | 'reports' | 'api' | 'settings'
+export type PageId = 'overview' | 'office' | 'employees' | 'departments' | 'tasks' | 'meeting' | 'activity' | 'reports' | 'api' | 'settings' | 'automations'
 export type EmpStatus = 'working' | 'meeting' | 'idle' | 'paused'
 export type TaskStatus = 'backlog' | 'in-progress' | 'review' | 'done'
 export type Priority = 'critical' | 'high' | 'medium' | 'low'

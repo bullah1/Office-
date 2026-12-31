@@ -133,6 +133,7 @@ interface GqlResult<T> {
   data?: T
   code?: string
   error?: string
+  gqlErrors?: string[]
 }
 
 async function shopifyGraphql<T>(query: string, variables?: Record<string, unknown>): Promise<GqlResult<T>> {
@@ -183,7 +184,7 @@ async function shopifyGraphql<T>(query: string, variables?: Record<string, unkno
             }
           : { ok: false, status: 502, code: 'upstream_error', error: 'Shopify Admin API returned a GraphQL error. Please try again.' }
       }
-      return { ok: true, status: 200, data: data?.data }
+      return { ok: true, status: 200, data: data?.data, gqlErrors: errors.map(e => typeof e?.message === 'string' ? e.message : 'GraphQL error') }
     } catch (err) {
       const aborted = err instanceof Error && err.name === 'AbortError'
       return {
@@ -680,7 +681,7 @@ async function stockSet(res: ApiResponse, rawIds: unknown, rawQty: unknown): Pro
     const userErrors = (mutation.data?.inventorySetQuantities?.userErrors ?? [])
       .map(e => [str(e.code), str(e.message)].filter(Boolean).join(': ')).filter(Boolean)
     if (!mutation.ok || userErrors.length > 0 || !mutation.data?.inventorySetQuantities?.inventoryAdjustmentGroup?.id) {
-      results.push({ productId, title, ok: false, error: userErrors.join('; ') || mutation.error || 'inventorySetQuantities failed.' })
+      results.push({ productId, title, ok: false, error: userErrors.join('; ') || (mutation.gqlErrors ?? []).join('; ') || mutation.error || 'inventorySetQuantities failed.' })
       continue
     }
     results.push({

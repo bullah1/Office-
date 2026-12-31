@@ -28,7 +28,7 @@ async function runTask(title: string, brief: string, assignee: string) {
   const user = `Task: ${title}\nBrief: ${brief}\n\n${storeFacts}`
   let ai = await openRouterComplete(
     [{ role: 'system', content: system }, { role: 'user', content: user }], 1200, 45_000)
-  if (!ai.ok || !ai.reply?.trim()) {
+  for (let attempt = 0; attempt < 2 && (!ai.ok || !ai.reply?.trim()); attempt++) {
     ai = await openRouterComplete(
       [{ role: 'system', content: system }, { role: 'user', content: user }], 1200, 45_000)
   }

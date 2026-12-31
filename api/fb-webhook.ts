@@ -12,7 +12,8 @@
 // get a "doctor will reply / call us" answer, never a diagnosis; prices are
 // never invented — customer is pointed to the website/phone.
 
-import { env, openRouterComplete, parseBody, type ApiRequest, type ApiResponse } from './_shared.js'
+import { env, parseBody, type ApiRequest, type ApiResponse } from './_shared.js'
+import { buildFbReply, logFbReplyActivity } from './_automation.js'
 
 export const config = { maxDuration: 60 }
 
@@ -38,14 +39,6 @@ async function sendReply(recipientId: string, text: string): Promise<boolean> {
     return res.ok
   } catch { return false }
 }
-
-const REPLY_SYSTEM =
-  'You reply to Facebook Page messages for Pet Care Vet, a pet shop and vet clinic in Faridpur, Bangladesh ' +
-  '(Shop No 24, 1st Floor, Hafez Building, Mujib Sharak, Niltuli, Faridpur; phone/WhatsApp 01334-926949; website petcarevet.com.bd; ' +
-  'doctor Dr. Barun Kumar Datta; cash on delivery nationwide). Reply in the same language style as the customer (Bangla or Banglish), ' +
-  'short, warm, helpful, max 4 lines. NEVER invent prices, stock or delivery charges — say the team will confirm, or point to ' +
-  'petcarevet.com.bd / 01334-926949. NEVER diagnose or prescribe medicine — for sick pets say Dr. Datta will advise and ask them to ' +
-  'call or visit. If they want to order, ask for product name, address and phone number.'
 
 interface MessagingEvent {
   sender?: { id?: unknown }
@@ -102,14 +95,14 @@ export default async function handler(req: FbRequest, res: ApiResponse): Promise
       const senderId = typeof raw.sender?.id === 'string' ? raw.sender.id : null
       const text = typeof raw.message?.text === 'string' ? raw.message.text.trim() : ''
       if (!senderId || !text || raw.message?.is_echo === true) continue
-      const ai = await openRouterComplete(
-        [{ role: 'system', content: REPLY_SYSTEM }, { role: 'user', content: text.slice(0, 1000) }],
-        300,
-      )
-      const reply = ai.ok && ai.reply
-        ? ai.reply
-        : 'আসসালামু আলাইকুম, Pet Care Vet-এ message করার জন্য ধন্যবাদ। আমাদের team শীঘ্রই reply দেবে। জরুরি হলে call করুন: 01334-926949'
-      if (await sendReply(senderId, reply)) replied++
+      // Data-grounded: live Shopify product search -> AI (real price/stock/
+      // link only) -> deterministic template fallback with same real data.
+      const result = await buildFbReply(text).catch(() => null)
+      const reply = result?.reply
+        ?? 'আসসালামু আলাইকুম, Pet Care Vet-এ message করার জন্য ধন্যবাদ। আমাদের team শীঘ্রই reply দেবে। জরুরি হলে call করুন: 01334926949'
+      const sent = await sendReply(senderId, reply)
+      if (sent) replied++
+      if (result) await logFbReplyActivity(result, sent)
     }
   }
   res.status(200).json({ ok: true, replied })

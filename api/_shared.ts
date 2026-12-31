@@ -70,6 +70,7 @@ const UPSTREAM_ERRORS: Record<number, { code: string; error: string }> = {
 export async function openRouterComplete(
   messages: { role: 'system' | 'user' | 'assistant'; content: string }[],
   maxTokens: number,
+  timeoutMs = 55_000,
 ): Promise<OpenRouterReply> {
   const key = openRouterKey()
   if (!key) {
@@ -79,7 +80,7 @@ export async function openRouterComplete(
     }
   }
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 55_000)
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
     const upstream = await fetch('https://openrouter.ai/api/v1/chat/completions', {
       method: 'POST',

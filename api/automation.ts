@@ -4,7 +4,7 @@
 // Same-origin only. Scheduled runs go through /api/cron instead.
 
 import { isCrossSite, parseBody, type ApiRequest, type ApiResponse } from './_shared.js'
-import { WORKFLOWS, automationStatus, runWorkflow, workflowById } from './_automation.js'
+import { WORKFLOWS, automationStatus, buildFbReply, runWorkflow, workflowById } from './_automation.js'
 
 export const config = { maxDuration: 60 }
 
@@ -28,6 +28,18 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     return
   }
   const { action, workflowId } = parsed.body
+  // Dry-run the Facebook auto-reply logic (Shopify search + AI/template)
+  // without sending any real Facebook message.
+  if (action === 'fb_reply_simulate') {
+    const text = typeof parsed.body.text === 'string' ? parsed.body.text.trim().slice(0, 1000) : ''
+    if (!text) {
+      res.status(400).json({ ok: false, error: "Use { action: 'fb_reply_simulate', text }.", code: 'bad_request' })
+      return
+    }
+    const result = await buildFbReply(text)
+    res.status(200).json({ ok: true, simulate: true, ...result })
+    return
+  }
   if (action !== 'run' || typeof workflowId !== 'string' || !workflowById(workflowId)) {
     res.status(400).json({ ok: false, error: "Use { action: 'run', workflowId } with a known workflow id.", code: 'bad_request' })
     return

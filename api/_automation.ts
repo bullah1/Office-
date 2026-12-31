@@ -121,11 +121,11 @@ async function shopifyToken(): Promise<string | null> {
   } catch { return null }
 }
 
-async function shopifyGql<T>(query: string, variables?: Record<string, unknown>): Promise<T | null> {
+async function shopifyGql<T>(query: string, variables?: Record<string, unknown>, timeoutMs = 25_000): Promise<T | null> {
   const token = await shopifyToken()
   if (!token) return null
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 25_000)
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
     const res = await fetch(`https://${shopDomain()}/admin/api/2025-01/graphql.json`, {
       method: 'POST',
@@ -473,4 +473,202 @@ export function automationStatus(): Record<string, unknown> {
     facebookWebhook: env('FB_PAGE_ACCESS_TOKEN').length > 0 && env('FB_VERIFY_TOKEN').length > 0,
     schedule: 'Daily 03:00 UTC (09:00 Asia/Dhaka) via Vercel Cron -> /api/cron',
   }
+}
+
+// --- Facebook auto-reply: data-grounded (Shopify -> AI -> reply) -----------
+// Founder test found replies had no store data. Now every customer message
+// is matched against live Shopify products first; the AI may only quote the
+// real price/stock/link injected here, and a deterministic template with the
+// same real data is the fallback if Shopify or the AI fails.
+export interface MatchedProduct {
+  title: string
+  price: number | null
+  inventory: number | null
+  status: string
+  url: string
+}
+
+const SYNONYMS: [RegExp, string[]][] = [
+  [/বিড়াল|biral|cat/i, ['cat']],
+  [/কুকুর|kukur|dog/i, ['dog']],
+  [/খাবার|khabar|food/i, ['food']],
+  [/কৃমি|krimi|deworm/i, ['kiwof', 'deworm']],
+  [/লিটার|litter/i, ['litter']],
+  [/শ্যাম্পু|shampoo/i, ['shampoo']],
+  [/ভ্যাকসিন|vaccine/i, ['vaccine']],
+  [/ওষুধ|medicine|osudh/i, ['medicine']],
+  [/খেলনা|toy/i, ['toy']],
+  [/কলার|collar/i, ['collar']],
+  [/বালি|বালু/i, ['litter']],
+  [/দুধ|milk/i, ['milk']],
+  [/ট্রিট|treat/i, ['treat']],
+  [/ক্যারিয়ার|carrier|ব্যাগ/i, ['carrier']],
+  [/পাখি|bird/i, ['bird']],
+  [/মাছ|fish/i, ['fish']],
+  [/খরগোশ|rabbit/i, ['rabbit']],
+  [/পারফিউম|perfume/i, ['perfume']],
+  [/ক্যাটনিপ|catnip/i, ['catnip']],
+  [/বাটি|bowl/i, ['bowl']],
+]
+
+const STOPWORDS = new Set([
+  'the', 'and', 'for', 'price', 'dam', 'koto', 'ache', 'ase', 'chai', 'lagbe',
+  'kinbo', 'order', 'delivery', 'charge', 'free', 'please', 'plz', 'vai',
+  'bhai', 'apu', 'amar', 'apnar', 'eta', 'aita', 'ki', 'na', 'hobe', 'pabo',
+  'দাম', 'কত', 'আছে', 'চাই', 'লাগবে', 'কিনবো', 'অর্ডার', 'ডেলিভারি',
+  'আমার', 'আপনার', 'এটা', 'কি', 'না', 'হবে', 'পাবো', 'জন্য', 'করে',
+  'দিন', 'দেন', 'বলুন', 'জানান', 'ভাই', 'আপু', 'একটা', 'কোন', 'সব',
+])
+
+export function extractKeywords(text: string): string[] {
+  const out: string[] = []
+  const push = (k: string) => { if (k && !out.includes(k)) out.push(k) }
+  for (const [re, words] of SYNONYMS) if (re.test(text)) words.forEach(push)
+  for (const raw of text.toLowerCase().split(/[^a-z0-9]+/)) {
+    if (raw.length >= 3 && !STOPWORDS.has(raw) && !/^\d+$/.test(raw)) push(raw)
+    else if (/^\d+(g|gm|kg|ml|l)$/.test(raw)) push(raw)
+  }
+  return out.slice(0, 6)
+}
+
+const escSearch = (k: string): string => k.replace(/["\\]/g, '')
+
+export async function searchProductsForMessage(text: string): Promise<MatchedProduct[]> {
+  if (!shopifyConfigured()) return []
+  const keywords = extractKeywords(text)
+  if (keywords.length === 0) return []
+  const query = `status:active AND (${keywords.map(k => `title:*${escSearch(k)}*`).join(' OR ')})`
+  interface Node {
+    title?: unknown; handle?: unknown; status?: unknown; totalInventory?: unknown
+    priceRangeV2?: { minVariantPrice?: { amount?: unknown } | null } | null
+  }
+  const data = await shopifyGql<{ products?: { nodes?: Node[] } }>(
+    `query($q: String!) {
+      products(first: 20, query: $q) {
+        nodes { title handle status totalInventory
+          priceRangeV2 { minVariantPrice { amount } } }
+      }
+    }`,
+    { q: query },
+    8_000,
+  )
+  const nodes = Array.isArray(data?.products?.nodes) ? data.products.nodes : []
+  const scored = nodes
+    .map(p => {
+      const title = s(p.title) ?? ''
+      const lower = title.toLowerCase()
+      const score = keywords.reduce((acc, k) => acc + (lower.includes(k) ? 1 : 0), 0)
+      const rawPrice = p.priceRangeV2?.minVariantPrice?.amount
+      const price = typeof rawPrice === 'string' ? Number(rawPrice) : NaN
+      return {
+        score,
+        product: {
+          title,
+          price: Number.isFinite(price) && price > 0 ? price : null,
+          inventory: n(p.totalInventory),
+          status: s(p.status) ?? 'ACTIVE',
+          url: `https://petcarevet.com.bd/products/${s(p.handle) ?? ''}`,
+        } as MatchedProduct,
+      }
+    })
+    .filter(x => x.score > 0 && x.product.title)
+    .sort((a, b) => b.score - a.score)
+  const seen = new Set<string>()
+  const out: MatchedProduct[] = []
+  for (const { product } of scored) {
+    if (seen.has(product.url)) continue
+    seen.add(product.url)
+    out.push(product)
+    if (out.length >= 5) break
+  }
+  return out
+}
+
+export type FbIntent = 'price' | 'delivery' | 'order' | 'chamber' | 'medical' | 'general'
+
+export function detectIntent(text: string): FbIntent {
+  const t = text.toLowerCase()
+  if (/অসুস্থ|বমি|পাতলা|জ্বর|খাচ্ছে না|খায় না|sick|vomit|fever|diarrhea|চিকিৎসা|treatment/.test(t)) return 'medical'
+  if (/চেম্বার|ডাক্তার|doctor|chamber|কোথায়|address|ঠিকানা|খোলা|সময়/.test(t)) return 'chamber'
+  if (/delivery|ডেলিভারি|charge|চার্জ|কুরিয়ার|courier|পাঠাবেন|home delivery/.test(t)) return 'delivery'
+  if (/order|অর্ডার|কিনবো|kinbo|নিতে চাই|nite chai|confirm/.test(t)) return 'order'
+  if (/price|দাম|dam|koto|কত/.test(t)) return 'price'
+  return 'general'
+}
+
+const productLine = (p: MatchedProduct): string => {
+  const price = p.price !== null ? `৳${Number.isInteger(p.price) ? p.price : p.price.toFixed(2)}` : 'দাম জানতে call করুন'
+  const stock = p.inventory === null ? '' : p.inventory > 0 ? ' (stock আছে)' : ' (এখন stock শেষ)'
+  return `• ${p.title} — ${price}${stock}\n${p.url}`
+}
+
+function templateReply(intent: FbIntent, products: MatchedProduct[]): string {
+  const list = products.slice(0, 3).map(productLine).join('\n')
+  switch (intent) {
+    case 'medical':
+      return 'আসসালামু আলাইকুম। পোষা প্রাণী অসুস্থ হলে নিজে ওষুধ না দিয়ে Dr. Barun Kumar Datta-র পরামর্শ নিন। Chamber: Shop No 24, 1st Floor, Hafez Building, Mujib Sharak, Niltuli, Faridpur। Call: 01334926949'
+    case 'chamber':
+      return 'আসসালামু আলাইকুম। Pet Care Vet chamber: Shop No 24, 1st Floor, Hafez Building, Mujib Sharak, Niltuli, Faridpur। Doctor: Dr. Barun Kumar Datta। Call/WhatsApp: 01334926949'
+    case 'delivery':
+      return `আসসালামু আলাইকুম। সারাদেশে Cash on Delivery-তে পাঠানো হয়। Delivery charge আপনার এলাকা অনুযায়ী — আপনার জেলা/এলাকার নামটা জানালে charge confirm করে দিচ্ছি।${list ? `\n${list}` : ''}\nCall: 01334926949`
+    case 'order':
+      return `আসসালামু আলাইকুম। Order confirm করতে আপনার নাম, mobile number আর পুরো ঠিকানা পাঠান, Cash on Delivery-তে পৌঁছে যাবে।${list ? `\n${list}` : ''}`
+    default:
+      return list
+        ? `আসসালামু আলাইকুম, Pet Care Vet থেকে বলছি। আপনার জন্য:\n${list}\nCash on Delivery সারাদেশে। Order করতে নাম, mobile আর ঠিকানা পাঠান। Call: 01334926949`
+        : 'আসসালামু আলাইকুম, Pet Care Vet থেকে বলছি। Product-টা check করে জানাচ্ছি — product-এর নাম বা ছবি পাঠালে দাম আর stock confirm করে দেবো। Call: 01334926949'
+  }
+}
+
+export interface FbReplyResult {
+  reply: string
+  intent: FbIntent
+  products: MatchedProduct[]
+  source: 'ai+shopify' | 'template+shopify' | 'template'
+  model?: string
+}
+
+export async function buildFbReply(text: string): Promise<FbReplyResult> {
+  const intent = detectIntent(text)
+  const products = intent === 'medical' || intent === 'chamber'
+    ? []
+    : await searchProductsForMessage(text).catch(() => [] as MatchedProduct[])
+  const fallback = templateReply(intent, products)
+  const dataBlock = products.length
+    ? products.map(productLine).join('\n')
+    : '(no matching product found in store)'
+  const ai = await openRouterComplete(
+    [
+      {
+        role: 'system',
+        content:
+          'You reply to Facebook Page messages for Pet Care Vet, pet shop + vet clinic in Faridpur ' +
+          '(Shop No 24, 1st Floor, Hafez Building, Mujib Sharak, Niltuli, Faridpur; Dr. Barun Kumar Datta; ' +
+          'phone/WhatsApp 01334926949; petcarevet.com.bd; cash on delivery nationwide). ' +
+          'Reply in Bangla (Bengali script), short, warm, max 6 lines. ' +
+          'Use ONLY the real store products/prices/stock/links given below — never invent price, stock or delivery charge. ' +
+          'If products are given, name the best match with its exact price and link. ' +
+          'If none match, say check kore janacchi and ask for product name/photo. ' +
+          'Delivery charge is unknown: ask their area/district, never quote a charge. ' +
+          'For order intent ask name, mobile, full address. NEVER diagnose/prescribe: refer to Dr. Datta, call 01334926949.',
+      },
+      { role: 'user', content: `Customer message: ${text.slice(0, 1000)}\nIntent: ${intent}\nReal store products:\n${dataBlock}` },
+    ],
+    350,
+    12_000,
+  ).catch(() => null)
+  if (ai?.ok && ai.reply) {
+    return { reply: ai.reply.slice(0, 1900), intent, products, source: 'ai+shopify', model: ai.model }
+  }
+  return { reply: fallback, intent, products, source: products.length ? 'template+shopify' : 'template' }
+}
+
+/** Office activity entry for an auto-reply (best effort, server persist). */
+export async function logFbReplyActivity(result: FbReplyResult, sent: boolean): Promise<void> {
+  await sbInsert('activity_log', {
+    actor: 'Tom Becker',
+    action: sent ? 'auto-replied on Facebook —' : 'Facebook auto-reply failed to send —',
+    target: `${result.intent} · ${result.products.length} product(s) matched · ${result.source}`,
+    kind: 'message', dept_name: 'Operations', task_id: null,
+  }).catch(() => false)
 }

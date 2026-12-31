@@ -9,10 +9,11 @@ import {
   type AutomationStatus, type WorkflowDef, type WorkflowRun,
 } from '../lib/automation'
 import {
-  fetchAutomationRuns, getSession, insertAutomationRun, insertTask,
+  fetchAutomationRuns, fetchTasks, getSession, insertAutomationRun, insertTask,
   isSupabaseConfigured, logActivity, type AutomationRunRow,
 } from '../lib/supabase'
 import type { Task } from '../data/mock'
+import { QUEUE_STEPS } from '../lib/queue'
 
 const ENABLED_KEY = 'orbit-automation-enabled'
 const LAST_RUN_KEY = 'orbit-automation-last-run'
@@ -31,6 +32,7 @@ export default function Automations({ toast }: { toast: (m: string) => void }) {
   const [enabled, setEnabled] = useState<Record<string, boolean>>(() => loadJson(ENABLED_KEY, {}))
   const [lastRuns, setLastRuns] = useState<Record<string, LastRun>>(() => loadJson(LAST_RUN_KEY, {}))
   const [openOutput, setOpenOutput] = useState<string | null>(null)
+  const [queueTasks, setQueueTasks] = useState<Task[]>([])
 
   useEffect(() => {
     let live = true
@@ -63,7 +65,14 @@ export default function Automations({ toast }: { toast: (m: string) => void }) {
         })
       }).catch(() => { /* local last-run still shows */ })
     }
-    return () => { live = false }
+    const loadQueue = () => {
+      if (isSupabaseConfigured() && getSession()) {
+        fetchTasks().then(ts => { if (live) setQueueTasks(ts.filter(t => t.id.startsWith('SEQ-'))) }).catch(() => {})
+      }
+    }
+    loadQueue()
+    const timer = window.setInterval(() => { if (!document.hidden) loadQueue() }, 10000)
+    return () => { live = false; window.clearInterval(timer) }
   }, [])
 
   const toggle = (w: WorkflowDef) => {
@@ -146,6 +155,38 @@ export default function Automations({ toast }: { toast: (m: string) => void }) {
         Until then, Run now works and saves results when you are signed in.
       </p>}
     </Card>}
+
+
+    {(() => {
+      const byId = new Map(queueTasks.map(t => [t.id, t]))
+      const done = QUEUE_STEPS.filter(s => byId.get(s.id)?.status === 'done').length
+      const current = QUEUE_STEPS.find(s => byId.get(s.id)?.status !== 'done')
+      const next = current ? QUEUE_STEPS.find(s => s.step > current.step && byId.get(s.id)?.status !== 'done') : undefined
+      return <Card title="Sequential Shopify work queue"
+        sub={queueTasks.length === 0 ? 'Seeds as tasks SEQ-1..SEQ-8 when you open the office signed in.' :
+          `${done}/${QUEUE_STEPS.length} done${current ? ` · Current: step ${current.step} — ${current.title.replace(/^Queue \d+\/8: /, '')} (${current.owner})` : ' · All steps done'}${next ? ` · Next: step ${next.step}` : ''}`}
+        className="auto-status">
+        <div className="auto-chips" style={{ marginBottom: 12 }}>
+          <span className="pill pill-working"><CheckCircle2 size={13} />{done}/{QUEUE_STEPS.length} done</span>
+          {current && <span className="pill pill-meeting"><Play size={13} />Current step {current.step}: {current.owner}</span>}
+          {next && <span className="pill"><ArrowRight size={13} />Next step {next.step}: {next.owner}</span>}
+        </div>
+        <div style={{ display: 'grid', gap: 8 }}>
+          {QUEUE_STEPS.map(s => {
+            const t = byId.get(s.id)
+            const st = t?.status ?? 'backlog'
+            return <div key={s.id} className="row-between" style={{ gap: 10, flexWrap: 'wrap' }}>
+              <span className="small" style={{ color: 'var(--ink-2)' }}>
+                <b>{s.step}.</b> {s.title.replace(/^Queue \d+\/8: /, '')} <span className="muted">· {s.owner}{s.blockedOnFounder ? ' · blocked on founder input' : ''}</span>
+              </span>
+              <span className={`pill ${st === 'done' ? 'pill-working' : st === 'in-progress' ? 'pill-meeting' : ''}`}>
+                {st === 'done' ? 'Done' : st === 'in-progress' ? 'In progress' : st === 'review' ? 'In review' : 'Backlog'}
+              </span>
+            </div>
+          })}
+        </div>
+      </Card>
+    })()}
 
     {loadError && <div className="db-banner" role="alert" style={{ marginTop: 16 }}>{loadError}</div>}
     {!status && !loadError && <p className="muted small" style={{ marginTop: 16 }}>

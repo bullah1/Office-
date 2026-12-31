@@ -238,6 +238,85 @@ async function sbInsert(table: string, row: Record<string, unknown>): Promise<bo
   } catch { return false }
 }
 
+
+async function sbGet<T>(path: string): Promise<T | null> {
+  if (!serverPersistConfigured()) return null
+  try {
+    const res = await fetch(`${supabaseUrl()}/rest/v1/${path}`, {
+      headers: { apikey: serviceKey(), Authorization: `Bearer ${serviceKey()}` },
+    })
+    return res.ok ? ((await res.json().catch(() => null)) as T | null) : null
+  } catch { return null }
+}
+async function sbPatch(path: string, row: Record<string, unknown>): Promise<boolean> {
+  if (!serverPersistConfigured()) return false
+  try {
+    const res = await fetch(`${supabaseUrl()}/rest/v1/${path}`, {
+      method: 'PATCH',
+      headers: {
+        apikey: serviceKey(), Authorization: `Bearer ${serviceKey()}`,
+        'Content-Type': 'application/json', Prefer: 'return=minimal',
+      },
+      body: JSON.stringify(row),
+    })
+    return res.ok
+  } catch { return false }
+}
+
+// --- Sequential Shopify work queue (mirror of src/lib/queue.ts) -------------
+export const QUEUE_STEPS = [
+  { id: 'SEQ-1', step: 1, owner: 'Diego Fuentes', dept: 'Marketing', title: 'Cat food price guide — publish-ready check' },
+  { id: 'SEQ-2', step: 2, owner: 'Diego Fuentes', dept: 'Marketing', title: 'Secondary product images (394) — clean plan + batch' },
+  { id: 'SEQ-3', step: 3, owner: 'Diego Fuentes', dept: 'Marketing', title: 'Manual-review images (109) — clean packshot list' },
+  { id: 'SEQ-4', step: 4, owner: 'Priya Nair', dept: 'Operations', title: 'No-image products (9) — photo list' },
+  { id: 'SEQ-5', step: 5, owner: 'Priya Nair', dept: 'Operations', title: 'Duplicate listing review' },
+  { id: 'SEQ-6', step: 6, owner: 'Sofia Reyes', dept: 'Marketing', title: 'Delivery charge clarity — draft (blocked: founder charge input)' },
+  { id: 'SEQ-7', step: 7, owner: 'Sofia Reyes', dept: 'Marketing', title: 'Facebook daily content system' },
+  { id: 'SEQ-8', step: 8, owner: 'Diego Fuentes', dept: 'Marketing', title: 'Pet medicine price guide page' },
+] as const
+
+export interface QueueState {
+  seeded: boolean; done: number; total: number
+  current: { id: string; step: number; title: string; owner: string; status: string } | null
+  next: { id: string; step: number; title: string; owner: string } | null
+  advanced: boolean
+}
+
+export async function queueState(): Promise<QueueState> {
+  const rows = await sbGet<{ id: string; status: string }[]>(
+    'tasks?select=id,status&id=like.SEQ-*&order=id.asc')
+  const byId = new Map((rows ?? []).map(r => [r.id, r.status]))
+  const done = QUEUE_STEPS.filter(q => byId.get(q.id) === 'done').length
+  const cur = QUEUE_STEPS.find(q => byId.get(q.id) !== 'done')
+  const nxt = cur ? QUEUE_STEPS.find(q => q.step > cur.step && byId.get(q.id) !== 'done') : undefined
+  return {
+    seeded: byId.size > 0, done, total: QUEUE_STEPS.length,
+    current: cur ? { ...cur, status: byId.get(cur.id) ?? 'backlog' } : null,
+    next: nxt ? { id: nxt.id, step: nxt.step, title: nxt.title, owner: nxt.owner } : null,
+    advanced: false,
+  }
+}
+
+/** Daily advance: if the current step sits in backlog (previous done),
+ *  move it to in-progress and log activity. Never skips order. */
+export async function advanceSequentialQueue(): Promise<QueueState> {
+  const state = await queueState()
+  if (!state.seeded || !state.current || state.current.status !== 'backlog') return state
+  const ok = await sbPatch(`tasks?id=eq.${encodeURIComponent(state.current.id)}`,
+    { status: 'in-progress', progress: 10 })
+  if (ok) {
+    state.advanced = true
+    state.current.status = 'in-progress'
+    await sbInsert('activity_log', {
+      actor: state.current.owner,
+      action: `started sequential queue step ${state.current.step}/${state.total} —`,
+      target: state.current.title, kind: 'task',
+      dept_name: QUEUE_STEPS[state.current.step - 1].dept, task_id: state.current.id,
+    })
+  }
+  return state
+}
+
 const dhakaDate = (): string =>
   new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Dhaka' }) // YYYY-MM-DD
 
@@ -320,11 +399,15 @@ async function runDailyReport(wf: WorkflowDef, trigger: WorkflowRunResult['trigg
     `Store: ${snap.shopName ?? 'Pet Care Vet'} | Products: ${snap.productsCount ?? snap.audited} | Orders total: ${snap.ordersCount ?? 'unknown'} | ` +
     `Audited: ${snap.audited} | Products with issues: ${c.withIssues} | Missing SEO title: ${c.missingSeoTitle} | Missing meta: ${c.missingMeta} | ` +
     `Missing image: ${c.missingImage} | Zero-stock active: ${c.zeroStockActive} | Low stock (<=3) active: ${c.lowStockActive}`
+  const q = await queueState().catch(() => null)
+  const queueLine = q?.seeded
+    ? `\nSequential queue: ${q.done}/${q.total} done${q.current ? `, current step ${q.current.step} (${q.current.title}, ${q.current.owner}, ${q.current.status})` : ', all done'}${q.next ? `, next step ${q.next.step}` : ''}`
+    : ''
   const ai = await aiText(
-    `Write today's short founder report in Bangla from these real store numbers. Structure: 1) আজকের অবস্থা (2 lines) 2) সমস্যা (bullets, only real problems) 3) আজকের করণীয় (max 3 actions). Numbers:\n${facts}`)
+    `Write today's short founder report in Bangla from these real store numbers. Structure: 1) আজকের অবস্থা (2 lines) 2) সমস্যা (bullets, only real problems) 3) আজকের করণীয় (max 3 actions). Numbers:\n${facts}${queueLine}`)
   run.ok = true
   run.headline = `${snap.productsCount ?? snap.audited} products · ${snap.ordersCount ?? '—'} orders · ${c.withIssues} with issues`
-  run.output = ai?.text ?? `AI report unavailable (OpenRouter). Raw numbers:\n${facts}`
+  run.output = (ai?.text ?? `AI report unavailable (OpenRouter). Raw numbers:\n${facts}`) + queueLine
   if (ai) run.model = ai.model
   return run
 }

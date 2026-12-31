@@ -1,3 +1,4 @@
+import { seedSequentialQueueOnce } from './lib/queue'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity as ActivityIcon, Armchair, BarChart3, Bell, Building2, CheckCircle2, ChevronsLeft, ChevronsRight,
@@ -169,6 +170,7 @@ export default function App() {
         if (!seeded) {
           seeded = true
           seedRealActivityOnce().then(n => { if (n > 0 && live) void refresh() }).catch(() => { /* retried next sign-in */ })
+          seedSequentialQueueOnce().then(n => { if (n > 0 && live) void refresh() }).catch(() => { /* retried next sign-in */ })
         }
       } catch {
         if (live && first) toast('Database load failed — check Supabase and sign-in')

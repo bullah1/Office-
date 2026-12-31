@@ -537,22 +537,28 @@ export async function searchProductsForMessage(text: string): Promise<MatchedPro
   if (!shopifyConfigured()) return []
   const keywords = extractKeywords(text)
   if (keywords.length === 0) return []
-  const query = `status:active AND (${keywords.map(k => `title:*${escSearch(k)}*`).join(' OR ')})`
   interface Node {
     title?: unknown; handle?: unknown; status?: unknown; totalInventory?: unknown
     priceRangeV2?: { minVariantPrice?: { amount?: unknown } | null } | null
   }
-  const data = await shopifyGql<{ products?: { nodes?: Node[] } }>(
-    `query($q: String!) {
-      products(first: 20, query: $q) {
-        nodes { title handle status totalInventory
-          priceRangeV2 { minVariantPrice { amount } } }
-      }
-    }`,
-    { q: query },
-    8_000,
-  )
-  const nodes = Array.isArray(data?.products?.nodes) ? data.products.nodes : []
+  const runSearch = async (joiner: 'AND' | 'OR'): Promise<Node[]> => {
+    const query = `status:active AND (${keywords.map(k => `title:*${escSearch(k)}*`).join(` ${joiner} `)})`
+    const data = await shopifyGql<{ products?: { nodes?: Node[] } }>(
+      `query($q: String!) {
+        products(first: 20, query: $q) {
+          nodes { title handle status totalInventory
+            priceRangeV2 { minVariantPrice { amount } } }
+        }
+      }`,
+      { q: query },
+      8_000,
+    )
+    return Array.isArray(data?.products?.nodes) ? data.products.nodes : []
+  }
+  // AND first so a specific brand ("Kiwof for cats") beats generic matches;
+  // OR fallback for broad asks ("cat food") with no exact combination.
+  let nodes = keywords.length > 1 ? await runSearch('AND') : []
+  if (nodes.length === 0) nodes = await runSearch('OR')
   const scored = nodes
     .map(p => {
       const title = s(p.title) ?? ''

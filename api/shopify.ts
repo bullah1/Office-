@@ -431,9 +431,21 @@ async function seoFixApply(res: ApiResponse, rawItems: unknown): Promise<void> {
       results.push({ id, ok: false, error: 'Nothing to update: provide seoTitle and/or metaDescription.' })
       continue
     }
+    // Shopify replaces the whole seo object on productUpdate, so merge with
+    // current values first or setting one field would clear the other.
+    const current = await shopifyGraphql<{ product?: { seo?: { title?: unknown; description?: unknown } | null } | null }>(
+      `query($id: ID!) { product(id: $id) { seo { title description } } }`,
+      { id },
+    )
+    if (!current.ok) {
+      results.push({ id, ok: false, error: current.error ?? 'Could not read current SEO.' })
+      continue
+    }
     const seo: Record<string, string> = {}
-    if (seoTitle) seo.title = seoTitle.slice(0, 255)
-    if (metaDescription) seo.description = metaDescription.slice(0, 320)
+    const mergedTitle = seoTitle ?? str(current.data?.product?.seo?.title)
+    const mergedMeta = metaDescription ?? str(current.data?.product?.seo?.description)
+    if (mergedTitle) seo.title = mergedTitle.slice(0, 255)
+    if (mergedMeta) seo.description = mergedMeta.slice(0, 320)
     const mutation = await shopifyGraphql<{
       productUpdate?: {
         product?: { id?: unknown } | null

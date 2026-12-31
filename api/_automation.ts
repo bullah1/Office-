@@ -287,9 +287,14 @@ const AI_SYSTEM =
   'Use ONLY the real data given. Never invent numbers, prices or products. Write in simple Bangla (Bengali script), short and clear for the founder.'
 
 async function aiText(prompt: string, maxTokens = 700): Promise<{ text: string; model: string } | null> {
-  const r = await openRouterComplete(
-    [{ role: 'system', content: AI_SYSTEM }, { role: 'user', content: prompt }], maxTokens)
-  return r.ok && r.reply ? { text: r.reply, model: r.model ?? openRouterModel() } : null
+  // Free router occasionally returns empty/rate-limited; one retry.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const r = await openRouterComplete(
+      [{ role: 'system', content: AI_SYSTEM }, { role: 'user', content: prompt }], maxTokens)
+    if (r.ok && r.reply) return { text: r.reply, model: r.model ?? openRouterModel() }
+    if (r.code === 'invalid_key' || r.code === 'insufficient_credits' || r.code === 'not_configured') return null
+  }
+  return null
 }
 
 function baseRun(wf: WorkflowDef, trigger: WorkflowRunResult['trigger']): WorkflowRunResult {

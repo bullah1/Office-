@@ -8,6 +8,9 @@
 //      -> { ok, scanned, truncated, counts, proposals }  (read-only)
 // POST { action: 'seo_fix_apply', items: [{ id, seoTitle?, metaDescription? }] }
 //      -> { ok, counts, results }  (write; founder-approved batches only)
+// POST { action: 'stock_set', productIds: [...], quantity: 10 }
+//      -> { ok, counts, results }  (write; founder-approved batches only,
+//         needs write_inventory scope; sets available qty per variant)
 // POST { action: 'image_apply', items: [{ productId, filename, altText, imageBase64 }] }
 //      -> { ok, counts, results }  (write; founder-approved Batch 2 only.
 //         Adds cleaned image as new first media; original media is KEPT.)
@@ -610,6 +613,88 @@ async function imageApply(res: ApiResponse, rawItems: unknown): Promise<void> {
   res.status(200).json({ ok: true, counts: { requested: results.length, applied, failed: results.length - applied }, results })
 }
 
+
+// --- Stock set: founder-approved restock batches (write_inventory) --------
+const MAX_STOCK_PRODUCTS = 60
+
+async function stockSet(res: ApiResponse, rawIds: unknown, rawQty: unknown): Promise<void> {
+  const quantity = typeof rawQty === 'number' && Number.isInteger(rawQty) && rawQty >= 0 && rawQty <= 1000 ? rawQty : null
+  if (!Array.isArray(rawIds) || rawIds.length === 0 || rawIds.length > MAX_STOCK_PRODUCTS || quantity === null) {
+    res.status(400).json({ ok: false, code: 'bad_request', error: `productIds must be 1-${MAX_STOCK_PRODUCTS} ids and quantity an integer 0-1000.` })
+    return
+  }
+  const loc = await shopifyGraphql<{
+    locations?: { nodes?: { id?: unknown; name?: unknown; isActive?: unknown; fulfillsOnlineOrders?: unknown }[] }
+  }>(`query { locations(first: 10) { nodes { id name isActive fulfillsOnlineOrders } } }`)
+  if (!loc.ok) { res.status(loc.status).json({ ok: false, code: loc.code, error: loc.error }); return }
+  const locs = Array.isArray(loc.data?.locations?.nodes) ? loc.data.locations.nodes : []
+  const chosen = locs.find(l => l.isActive === true && l.fulfillsOnlineOrders === true)
+    ?? locs.find(l => l.isActive === true) ?? locs[0]
+  const locationId = str(chosen?.id)
+  if (!locationId) { res.status(502).json({ ok: false, code: 'no_location', error: 'No Shopify location found.' }); return }
+
+  const results: Record<string, unknown>[] = []
+  for (const rawId of rawIds) {
+    const productId = str(rawId)
+    if (!productId || !/^gid:\/\/shopify\/Product\/\d+$/.test(productId)) {
+      results.push({ productId, ok: false, error: 'Invalid product id.' }); continue
+    }
+    const prod = await shopifyGraphql<{
+      product?: { title?: unknown; totalInventory?: unknown; variants?: { nodes?: {
+        id?: unknown; title?: unknown; inventoryQuantity?: unknown
+        inventoryItem?: { id?: unknown; tracked?: unknown } | null
+      }[] } } | null
+    }>(
+      `query($id: ID!) { product(id: $id) { title totalInventory
+        variants(first: 100) { nodes { id title inventoryQuantity inventoryItem { id tracked } } } } }`,
+      { id: productId },
+    )
+    if (!prod.ok) { results.push({ productId, ok: false, error: prod.error ?? 'Product read failed.' }); continue }
+    const title = str(prod.data?.product?.title)
+    const variants = Array.isArray(prod.data?.product?.variants?.nodes) ? prod.data.product.variants.nodes : []
+    const untracked = variants.filter(v => v.inventoryItem?.tracked !== true)
+    const quantities = variants
+      .map(v => str(v.inventoryItem?.id))
+      .filter((id): id is string => Boolean(id))
+      .map(inventoryItemId => ({ inventoryItemId, locationId, quantity, compareQuantity: null }))
+    if (quantities.length === 0) {
+      results.push({ productId, title, ok: false, error: 'No inventory items found.' }); continue
+    }
+    if (untracked.length > 0) {
+      results.push({ productId, title, ok: false, error: `${untracked.length} variant(s) do not track inventory; enable tracking first.` }); continue
+    }
+    const mutation = await shopifyGraphql<{
+      inventorySetQuantities?: {
+        inventoryAdjustmentGroup?: { id?: unknown; changes?: { name?: unknown; delta?: unknown }[] } | null
+        userErrors?: { field?: unknown; message?: unknown; code?: unknown }[]
+      }
+    }>(
+      `mutation($input: InventorySetQuantitiesInput!) {
+        inventorySetQuantities(input: $input) {
+          inventoryAdjustmentGroup { id changes { name delta } }
+          userErrors { field message code }
+        }
+      }`,
+      { input: { name: 'available', reason: 'correction', referenceDocumentUri: 'https://office-ecru-ten.vercel.app/', quantities } },
+    )
+    const userErrors = (mutation.data?.inventorySetQuantities?.userErrors ?? [])
+      .map(e => [str(e.code), str(e.message)].filter(Boolean).join(': ')).filter(Boolean)
+    if (!mutation.ok || userErrors.length > 0 || !mutation.data?.inventorySetQuantities?.inventoryAdjustmentGroup?.id) {
+      results.push({ productId, title, ok: false, error: userErrors.join('; ') || mutation.error || 'inventorySetQuantities failed.' })
+      continue
+    }
+    results.push({
+      productId, title, ok: true, variants: quantities.length, quantity,
+      before: num(prod.data?.product?.totalInventory),
+    })
+  }
+  const applied = results.filter(r => r.ok).length
+  res.status(200).json({
+    ok: true, location: { id: locationId, name: str(chosen?.name) }, quantity,
+    counts: { requested: results.length, applied, failed: results.length - applied }, results,
+  })
+}
+
 export default async function handler(req: ApiRequest, res: ApiResponse): Promise<void> {
   res.setHeader('Cache-Control', 'no-store')
   if (isCrossSite(req)) {
@@ -642,5 +727,6 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
   if (action === 'seo_fix_preview') return seoFixPreview(res)
   if (action === 'seo_fix_apply') return seoFixApply(res, parsed.body.items)
   if (action === 'image_apply') return imageApply(res, parsed.body.items)
-  res.status(400).json({ ok: false, error: "Unknown action. Use 'summary', 'seo_audit', 'seo_fix_preview', 'seo_fix_apply' or 'image_apply'.", code: 'bad_request' })
+  if (action === 'stock_set') return stockSet(res, parsed.body.productIds, parsed.body.quantity)
+  res.status(400).json({ ok: false, error: "Unknown action. Use 'summary', 'seo_audit', 'seo_fix_preview', 'seo_fix_apply', 'image_apply' or 'stock_set'.", code: 'bad_request' })
 }

@@ -228,7 +228,9 @@ interface ProductNode {
   descriptionHtml?: unknown
   totalInventory?: unknown
   seo?: { title?: unknown; description?: unknown } | null
-  featuredImage?: { id?: unknown } | null
+  featuredImage?: { id?: unknown; url?: unknown; altText?: unknown; width?: unknown; height?: unknown } | null
+  images?: { nodes?: { id?: unknown; url?: unknown; altText?: unknown; width?: unknown; height?: unknown }[] } | null
+  mediaCount?: { count?: unknown } | null
   vendor?: unknown
   productType?: unknown
   priceRangeV2?: { minVariantPrice?: { amount?: unknown; currencyCode?: unknown } | null } | null
@@ -257,7 +259,9 @@ async function fetchProducts(limit: number): Promise<FetchResult | { errorStatus
           nodes {
             id title handle status descriptionHtml totalInventory vendor productType
             seo { title description }
-            featuredImage { id }
+            featuredImage { id url altText width height }
+            images(first: 5) { nodes { id url altText width height } }
+            mediaCount { count }
             priceRangeV2 { minVariantPrice { amount currencyCode } }
           }
           pageInfo { hasNextPage endCursor }
@@ -317,7 +321,18 @@ async function seoAudit(res: ApiResponse, rawLimit: unknown): Promise<void> {
       seoTitle: str(p.seo?.title), metaDescription: str(p.seo?.description),
       descriptionLength, totalInventory: inventory,
       price: priceOf(p), vendor: str(p.vendor), productType: str(p.productType),
-      hasImage: Boolean(p.featuredImage?.id), issues,
+      hasImage: Boolean(p.featuredImage?.id),
+      imageCount: num(p.mediaCount?.count) ?? (Array.isArray(p.images?.nodes) ? p.images.nodes.length : 0),
+      featuredImage: p.featuredImage?.id ? {
+        id: str(p.featuredImage.id), url: str(p.featuredImage.url),
+        altText: str(p.featuredImage.altText),
+        width: num(p.featuredImage.width), height: num(p.featuredImage.height),
+      } : null,
+      images: (Array.isArray(p.images?.nodes) ? p.images.nodes : []).map(img => ({
+        id: str(img.id), url: str(img.url), altText: str(img.altText),
+        width: num(img.width), height: num(img.height),
+      })),
+      issues,
     }
   })
 
